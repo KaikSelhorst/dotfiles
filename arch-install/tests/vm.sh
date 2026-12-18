@@ -250,6 +250,18 @@ sleep 2'
   press_side 0.5 >/dev/null 2>&1; sleep 1
   check "paused: button does not mute Discord" on_vm 'test "$(/tmp/mute_of Discord)" = LIVE'
   check "ptt-toggle resumes (Discord muted)" on_vm 'ptt-toggle >/dev/null; sleep 2; test "$(/tmp/mute_of Discord)" = MUTED'
+  # daemon stopped, Discord muted by hand and reopened: without the rule WirePlumber restores the mute
+  check "wireplumber does not restore Discord mute state" on_vm 'systemctl --user stop ptt; sleep 1
+id=$(/tmp/mute_of Discord >/dev/null; pw-dump | python3 -c "import json,sys
+print(next(o[\"id\"] for o in json.load(sys.stdin) if ((o.get(\"info\") or {}).get(\"props\") or {}).get(\"application.name\")==\"Discord\" and o[\"info\"][\"props\"].get(\"media.class\")==\"Stream/Input/Audio\"))")
+wpctl set-mute "$id" 1; sleep 1; pkill -f discord.wav; sleep 1
+setsid -f pw-record -P "{ application.name = \"Discord\" application.process.binary = \"Discord\" }" /tmp/discord.wav >/dev/null 2>&1
+sleep 2; r=$(/tmp/mute_of Discord); systemctl --user start ptt; sleep 3; test "$r" = LIVE && test "$(/tmp/mute_of Discord)" = MUTED'
+  # Discord closed while muted, reopened with PTT paused: its mic must come up live
+  check "paused + Discord reopened -> mic live (no stale mute)" on_vm 'ptt-toggle >/dev/null; pkill -f discord.wav; sleep 1
+setsid -f pw-record -P "{ application.name = \"Discord\" application.process.binary = \"Discord\" }" /tmp/discord.wav >/dev/null 2>&1
+sleep 3; r=$(/tmp/mute_of Discord); ptt-toggle >/dev/null; sleep 2; test "$r" = LIVE && test "$(/tmp/mute_of Discord)" = MUTED'
+  check "stopping ptt.service unmutes Discord" on_vm 'systemctl --user stop ptt; sleep 2; r=$(/tmp/mute_of Discord); systemctl --user start ptt; sleep 3; test "$r" = LIVE && test "$(/tmp/mute_of Discord)" = MUTED'
   # mouse unplugged while the button is held: the mic must close again
   ( press_side 8 >/dev/null 2>&1 & )
   sleep 2
@@ -259,7 +271,7 @@ sleep 2'
   check "mouse unplugged mid-press -> Discord muted" on_vm 'journalctl --user -u ptt -b --no-pager | grep -q lost && test "$(/tmp/mute_of Discord)" = MUTED'
   monitor "device_add virtio-mouse-pci,id=vmouse,bus=rp1" >/dev/null
   sleep 4
-  check "replugged mouse is watched again" on_vm 'test "$(journalctl --user -u ptt -b --no-pager | grep -c watching.*Virtio)" -ge 2'
+  check "replugged mouse is watched again" on_vm 'journalctl --user -u ptt -b --no-pager | sed -n "/lost/,\$p" | grep -q "watching.*Virtio"'
   on_vm 'pkill -x pw-record' || true
   check "keyboards not readable by user" on_vm 'for d in /dev/input/by-path/*kbd*; do test -r "$(readlink -f "$d")" && exit 1; done; true'
   check "niri config: MouseBack swallowed + toggle bind, owned by user" on_vm 'grep -q "MouseBack { spawn \"true\"; }" ~/.config/niri/config.kdl && grep -q "Mod+Shift+M.*ptt-toggle" ~/.config/niri/config.kdl && test -O ~/.config/niri/config.kdl'

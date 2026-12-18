@@ -690,6 +690,7 @@ works whatever window is focused. Other apps' microphones are never touched.
 import json
 import os
 import selectors
+import signal
 import subprocess
 import sys
 import time
@@ -769,11 +770,23 @@ def main():
     devices, held, streams = {}, set(), set()
     pw, pw_retry = None, 0.0
     paused = os.path.exists(OFF_FLAG)
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     log(f"push-to-talk on {KEY_NAME} for apps matching {APPS}")
+    try:
+        loop(sel, devices, held, streams, pw, pw_retry, paused)
+    finally:
+        # stopped (logout, systemctl stop/disable): never leave the app's mic muted behind
+        set_mute(streams, False)
+
+
+def loop(sel, devices, held, streams, pw, pw_retry, paused):
+    rejected = set()   # readable devices without the PTT key: not reopened every tick
     while True:
         # hotplug: watch every readable mouse that has the PTT key
-        for path in list_devices():
-            if path in devices:
+        paths = list_devices()
+        rejected &= set(paths)   # event numbers are reused after an unplug
+        for path in paths:
+            if path in devices or path in rejected:
                 continue
             try:
                 dev = InputDevice(path)
@@ -784,6 +797,7 @@ def main():
                 devices[path] = dev
                 log(f"watching {dev.name} ({path})")
             else:
+                rejected.add(path)
                 dev.close()
 
         # (re)start the PipeWire watcher (session start, pipewire restart)
@@ -820,8 +834,9 @@ def main():
                         new.discard(nid)
                 if new:
                     log(f"ptt streams: {sorted(streams)}")
-                    if not paused and not held:
-                        set_mute(new, True)
+                    # always set the state explicitly: a new stream may arrive muted (a
+                    # previous session) while paused or while the button is held
+                    set_mute(new, not paused and not held)
                 continue
             dev = key.fileobj
             try:
@@ -881,6 +896,23 @@ RestartSec=2
 
 [Install]
 WantedBy=default.target
+EOF
+
+  # WirePlumber restores each app's last mute state when its stream reappears; for PTT apps
+  # that state is whatever the daemon set last, and restoring it races with the daemon.
+  # Keep this match in step with PTT_APPS.
+  mkdir -p /mnt/etc/wireplumber/wireplumber.conf.d
+  cat > /mnt/etc/wireplumber/wireplumber.conf.d/50-ptt-no-restore.conf <<'EOF'
+# push-to-talk owns the mute state of these apps' mic streams (see ptt.service)
+stream.rules = [
+  {
+    matches = [
+      { application.name = "~.*([Dd]iscord|[Vv]esktop).*" }
+      { application.process.binary = "~.*([Dd]iscord|[Vv]esktop).*" }
+    ]
+    actions = { update-props = { state.restore-props = false } }
+  }
+]
 EOF
 
   # Let the user logged in at the seat read MICE only (never keyboards), so ptt runs unprivileged
