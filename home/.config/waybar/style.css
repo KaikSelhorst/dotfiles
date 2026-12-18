@@ -1,0 +1,10 @@
+* { font-family: "OpenMono Nerd", monospace; font-size: 13px; min-height: 0; }
+window#waybar { background: #1e1e2e; color: #cdd6f4; }
+#workspaces button { padding: 0 6px; color: #6c7086; border-radius: 0; }
+#workspaces button.active { color: #cdd6f4; background: #313244; }
+#workspaces button.urgent { color: #f38ba8; }
+#clock, #custom-updates, #custom-ptt, #wireplumber, #network, #cpu, #memory, #tray, #window { padding: 0 8px; }
+#custom-ptt { color: #a6e3a1; }
+#custom-updates { color: #f9e2af; }
+#custom-updates.security { color: #f38ba8; }
+#wireplumber.muted, #network.disconnected { color: #f38ba8; }

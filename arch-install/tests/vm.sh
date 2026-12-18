@@ -147,10 +147,10 @@ cmd_live() {
 
 cmd_install() {
   cmd_live
-  scp -q -i "$KEY" -P "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
-    "$REPO/install.sh" root@127.0.0.1:/root/install.sh
+  # the whole dotfiles repo (install.sh applies ../setup.sh, ../system, ../home), without .git
+  tar -C "$REPO/.." --exclude=.git -cz . | ssh "${SSH_OPTS[@]}" root@127.0.0.1 'rm -rf /root/dotfiles && mkdir /root/dotfiles && tar -xz -C /root/dotfiles'
   log "install.sh must refuse an existing system name (http) before touching the disk"
-  if vm_ssh root "DISK=/dev/vda INSTALL_USER=http INSTALL_HOSTNAME=arch USER_PASSWORD=x GIT_NAME= GIT_EMAIL= bash /root/install.sh --test" >"$VMDIR/negative.log" 2>&1; then
+  if vm_ssh root "DISK=/dev/vda INSTALL_USER=http INSTALL_HOSTNAME=arch USER_PASSWORD=x GIT_NAME= GIT_EMAIL= bash /root/dotfiles/arch-install/install.sh --test" >"$VMDIR/negative.log" 2>&1; then
     log "FAIL  install.sh accepted INSTALL_USER=http"; return 1
   elif ! grep -q "existing system user/group" "$VMDIR/negative.log" || vm_ssh root 'lsblk -no NAME /dev/vda | grep -q vda1'; then
     log "FAIL  wrong refusal or the disk was touched"; return 1
@@ -159,7 +159,7 @@ cmd_install() {
   fi
   log "running install.sh --test"
   set +e
-  vm_ssh root "DISK=/dev/vda INSTALL_USER=$TEST_USER INSTALL_HOSTNAME=arch USER_PASSWORD=$TEST_PASS GIT_NAME=\"Test User\" GIT_EMAIL=test@example.com SSH_PUBKEY='$(cat "$KEY.pub")' bash /root/install.sh --test"
+  vm_ssh root "DISK=/dev/vda INSTALL_USER=$TEST_USER INSTALL_HOSTNAME=arch USER_PASSWORD=$TEST_PASS GIT_NAME=\"Test User\" GIT_EMAIL=test@example.com SSH_PUBKEY='$(cat "$KEY.pub")' bash /root/dotfiles/arch-install/install.sh --test"
   local rc=$?
   set -e
   vm_ssh root "cat /root/install.log" > "$VMDIR/install.log" 2>/dev/null || true
@@ -299,6 +299,7 @@ check_desktop() {
   check "wl-copy / wl-paste work in the session" on_vm 'export WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); echo vmclip | wl-copy >/dev/null 2>&1 && test "$(timeout 5 wl-paste)" = vmclip'
   check "OpenMono Nerd: 8 styles installed from GitHub, with licenses" on_vm 'test "$(ls /usr/share/fonts/OpenMonoNerd/*.ttf | wc -l)" -eq 8 && test -f /usr/share/licenses/openmono-nerd/OFL.txt && fc-list : family | grep -qx "OpenMono Nerd"'
   check "OpenMono Nerd is the default for every generic family" on_vm 'for f in monospace sans-serif serif system-ui; do test "$(fc-match -f "%{family[0]}" "$f")" = "OpenMono Nerd" || exit 1; done'
+  check "emoji: color font for emoji, text fonts keep digits and ©" on_vm 'for f in monospace sans-serif; do test "$(fc-match -f "%{family[0]}" "$f:charset=1f600")" = "Noto Color Emoji" && test "$(fc-match -f "%{family[0]}" "$f:charset=30 a9")" != "Noto Color Emoji" || exit 1; done'
   check "OpenMono Nerd in GTK, foot, waybar and mako" on_vm 'gsettings get org.gnome.desktop.interface font-name | grep -q "OpenMono Nerd 11" && gsettings get org.gnome.desktop.interface monospace-font-name | grep -q "OpenMono Nerd" && grep -qx "font=OpenMono Nerd:size=11" ~/.config/foot/foot.ini && grep -q "\"OpenMono Nerd\"" ~/.config/waybar/style.css && grep -qx "font=OpenMono Nerd 11" ~/.config/mako/config'
   check "dark theme: Adwaita-dark exists for GTK 3" on_vm 'test -f /usr/share/themes/Adwaita-dark/gtk-3.0/gtk.css'
   check "dark theme: Qt uses gtk3 platform theme" on_vm 'systemctl --user show-environment | grep -qx QT_QPA_PLATFORMTHEME=gtk3'
@@ -358,6 +359,8 @@ check_install_tuning() {
   check "pacman cache empty after install" on_vm 'test -z "$(ls -A /var/cache/pacman/pkg)"'
   check "sudoers valid" on_vm 'S visudo -c'
   check "sshd: no passwords, no root" on_vm 'S /usr/bin/sshd -T | grep -qix "passwordauthentication no" && S /usr/bin/sshd -T | grep -qix "permitrootlogin no"'
+  # the dotfiles copy in the home re-applies cleanly and changes nothing (idempotent)
+  check "~/dotfiles/setup.sh re-applies cleanly, installed files match the repo" on_vm 'test -O ~/dotfiles/setup.sh && S ~/dotfiles/setup.sh >/tmp/setup.log 2>&1 && cd ~/dotfiles/system && for f in $(find . -type f); do S cmp -s "$f" "/${f#./}" || exit 1; done && cd ~/dotfiles/home && for f in $(find . -type f); do cmp -s "$f" "$HOME/${f#./}" || exit 1; done && test "$(S stat -c %a /etc/sudoers.d/10-wheel)" = 440 && test -O ~/.config/niri/config.kdl && S nft list chain inet filter input | grep -q "dport 22 accept"'
   check "install log is 600 and complete" on_vm 'S bash -c "test \$(stat -c %a /var/log/arch-install.log) = 600 && tail -n 3 /var/log/arch-install.log | grep -q \"Installation complete\""'
 }
 

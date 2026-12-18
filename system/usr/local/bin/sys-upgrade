@@ -1,0 +1,6 @@
+#!/bin/sh
+# Updates everything: repos + AUR (paru), then Flatpak; refreshes the waybar module
+if command -v paru >/dev/null; then paru -Syu; else sudo pacman -Syu; fi
+flatpak update
+pkill -RTMIN+9 -x waybar 2>/dev/null
+printf '\nDone. Press Enter to close.'; read -r _

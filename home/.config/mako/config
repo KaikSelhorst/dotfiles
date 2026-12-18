@@ -1,0 +1,14 @@
+font=OpenMono Nerd 11
+background-color=#1e1e2e
+text-color=#cdd6f4
+border-color=#89b4fa
+border-size=2
+border-radius=6
+padding=10
+anchor=top-right
+max-visible=5
+default-timeout=5000
+
+[urgency=critical]
+border-color=#f38ba8
+default-timeout=0

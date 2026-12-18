@@ -1,0 +1,9 @@
+#
+# This file is parsed by pam_env module
+#
+# Syntax: simple "KEY=VAL" pairs on separate lines
+#
+# No vi is installed: without a default editor visudo/sudoedit and `git commit` fail.
+# pam_env reads this for every login (tty, ssh, niri session).
+EDITOR=nano
+VISUAL=nano

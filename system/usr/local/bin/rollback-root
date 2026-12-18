@@ -1,0 +1,16 @@
+#!/bin/sh
+# rollback-root N: makes root snapshot N (sudo snapper -c root list) the new / from the next boot.
+# The current / is kept as @broken-<date>; delete it once everything works (command printed below).
+set -eu
+n=${1:?usage: rollback-root <snapshot number>   (list: sudo snapper -c root list)}
+[ "$(id -u)" -eq 0 ] || exec sudo "$0" "$@"
+dev=$(findmnt -no SOURCE /.snapshots | sed 's/\[.*//')
+top=$(mktemp -d)
+mount -o subvol=/ "$dev" "$top"
+trap 'umount "$top"; rmdir "$top"' EXIT
+[ -d "$top/@snapshots/$n/snapshot" ] || { echo "no root snapshot $n" >&2; exit 1; }
+stamp=$(date +%Y%m%d-%H%M%S)
+mv "$top/@" "$top/@broken-$stamp"
+btrfs subvolume snapshot "$top/@snapshots/$n/snapshot" "$top/@"
+echo "Done: snapshot $n is / from the next boot; the old / is kept as @broken-$stamp. Reboot now."
+echo "Once all is fine: sudo mount -o subvol=/ $dev /mnt && sudo btrfs subvolume delete /mnt/@broken-$stamp && sudo umount /mnt"

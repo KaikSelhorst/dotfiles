@@ -1,0 +1,2 @@
+# sudo resets the environment: visudo/sudoedit need their own default editor (no vi installed)
+Defaults editor=/usr/bin/nano

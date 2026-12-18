@@ -1,0 +1,14 @@
+#!/bin/sh
+# waybar module (JSON): pending updates and security fixes; empty text hides the module
+repo=$(checkupdates 2>/dev/null | wc -l)
+aur=0; command -v paru >/dev/null && aur=$(paru -Qua 2>/dev/null | wc -l)
+flat=$(flatpak remote-ls --updates --system --columns=application 2>/dev/null | wc -l)
+sec_list=$(arch-audit -u -q 2>/dev/null | tr '\n' ' ')
+sec=$(printf '%s' "$sec_list" | wc -w)
+total=$((repo + aur + flat))
+if [ "$total" -eq 0 ] && [ "$sec" -eq 0 ]; then echo '{"text": ""}'; exit 0; fi
+text="upd $total"; class=updates
+if [ "$sec" -gt 0 ]; then text="$text sec $sec"; class=security; fi
+tip="pacman $repo, AUR $aur, flatpak $flat"
+[ "$sec" -gt 0 ] && tip="$tip\\nCVE fixed by updating: $sec_list"
+printf '{"text": "%s", "class": "%s", "tooltip": "%s"}\n' "$text" "$class" "$tip"

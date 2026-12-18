@@ -1,0 +1,9 @@
+[Unit]
+Description=Update Flatpak apps and runtimes
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flatpak update --system --noninteractive -y
+ExecStart=/usr/bin/flatpak uninstall --system --unused --noninteractive -y

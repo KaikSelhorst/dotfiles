@@ -1,0 +1,7 @@
+#!/bin/sh
+# Reinstalls GRUB to the ESP and rebuilds /efi/grub/grub.cfg (use this, not grub-mkconfig -o /boot/...)
+set -e
+[ "$(id -u)" -eq 0 ] || exec sudo "$0" "$@"
+grub-install --target=x86_64-efi --efi-directory=/efi --boot-directory=/efi --bootloader-id=GRUB
+grub-install --target=x86_64-efi --efi-directory=/efi --boot-directory=/efi --removable
+grub-mkconfig -o /efi/grub/grub.cfg

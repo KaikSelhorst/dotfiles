@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/bin/ksu
+
+[Action]
+Description = Removing setuid from ksu (unused)...
+When = PostTransaction
+Exec = /usr/bin/chmod u-s /usr/bin/ksu

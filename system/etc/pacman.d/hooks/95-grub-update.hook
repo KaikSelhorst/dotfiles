@@ -1,0 +1,10 @@
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = grub
+
+[Action]
+Description = Reinstalling GRUB to the ESP...
+When = PostTransaction
+Exec = /usr/local/bin/grub-update

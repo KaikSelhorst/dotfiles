@@ -4,14 +4,21 @@
 
 ```bash
 iwctl / or an ethernet cable   # internet is required
-curl -fsSLO <raw URL of install.sh>   # -f: an HTTP error never gets saved as the script
-bash install.sh --help         # usage and variables
+# the whole dotfiles repo, not just install.sh (it applies ../setup.sh, ../system, ../home)
+pacman -Sy --noconfirm git     # the ISO has no git (installed in RAM, gone after reboot)
+git clone https://github.com/KaikSelhorst/dotfiles
+bash dotfiles/arch-install/install.sh --help         # usage and variables
 lsblk                          # confirm the disk (e.g. /dev/nvme0n1)
-DISK=/dev/nvme0n1 bash install.sh
+DISK=/dev/nvme0n1 bash dotfiles/arch-install/install.sh
 ```
 
 The whole script is wrapped in functions and only `main` (last line) runs anything, so a
-truncated download fails with a syntax error instead of running half an install.
+truncated file fails with a syntax error instead of running half an install.
+
+`install.sh` only installs Arch: disk, packages, boot, user, services. Every config file, for the
+system (`/etc`, `/usr/local/bin`) and for the user (`~/.config`, ...), lives in the dotfiles repo
+one level up and is applied by its `setup.sh` (see the [repo README](../README.md)). A copy of the
+repo is left in `~/dotfiles` on the installed system.
 
 The script asks, up front and before touching the disk:
 
@@ -47,7 +54,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Lock | swaylock + swayidle: locks after 10 min, turns monitors off after 15 min, locks before suspend; `Super+Alt+L` locks immediately |
 | Audio | pipewire, pipewire-pulse, pipewire-alsa, wireplumber, rtkit (realtime priority); push-to-talk for Discord on the mouse side button (`ptt.service`) |
 | Apps | foot, fuzzel, nano (default `EDITOR`, also for `visudo`/`sudoedit`), less, man-db + man-pages, DejaVu (fallback) |
-| Font | **OpenMono Nerd** everywhere: fontconfig default for monospace, sans-serif, serif and system-ui (GTK, Qt/Ladybird, fuzzel, niri, web pages), plus foot (size 11), waybar, mako and GTK's font settings. Downloaded from the upstream GitHub release, pinned by `OPENMONO_VERSION` + `OPENMONO_SHA256` at the top of `install.sh` (update both to move to a new release). The tty console keeps its bitmap font; Discord uses its own bundled font |
+| Font | **OpenMono Nerd** everywhere: fontconfig default for monospace, sans-serif, serif and system-ui (GTK, Qt/Ladybird, fuzzel, niri, web pages), plus foot (size 11), waybar, mako and GTK's font settings. Downloaded from the upstream GitHub release, pinned by `OPENMONO_VERSION` + `OPENMONO_SHA256` at the top of `install.sh` (update both to move to a new release). Emoji in color (Noto Color Emoji right after OpenMono, ahead of DejaVu, whose emoji are black and white; digits and ©/™ stay in OpenMono). The tty console keeps its bitmap font; Discord uses its own bundled font |
 | Development | `git` (identity from the prompts, `init.defaultBranch=main`), `base-devel` (gcc, make, fakeroot… for `makepkg`/AUR), `paru` (AUR helper: `paru -S <pkg>`, `paru` alone updates everything) |
 | Claude Code | official native installer (`~/.local/bin/claude`, self-updating); config in `~/.ai/claude` (`CLAUDE_CONFIG_DIR`, set for fish, bash and the niri session) with `model: opus`, dark theme, fullscreen TUI. Log in on the first `claude` run |
 | Shell | `fish` (login shell, own prompt with git branch), `fzf`, `zoxide`, `eza`, `bat` |
@@ -243,14 +250,16 @@ systemctl --user restart ptt
 
 Configuration (packages, locale, mirrors) at the top, then helpers, then one function per step
 in install order (`preflight_checks`, `ask_settings`, `confirm_erase`, `partition_disk`,
-`install_packages`, `configure_system`, `configure_security`, `configure_boot`,
-`configure_memory`, `create_user`, `configure_shell`, `configure_desktop`, `setup_push_to_talk`,
-`install_aur_apps`, `enable_services`, `finish`); `main` lists them. Edits to upstream default
-files (niri config, pacman.conf, locale.gen) go through `patch_file`/`require`, which abort if
-an upstream change makes an edit stop applying, instead of silently skipping it.
+`preconfigure_initramfs`, `install_packages`, `install_font`, `configure_system`,
+`configure_security`, `configure_boot`, `create_user`, `apply_dotfiles`, `install_aur_apps`,
+`install_claude_code`, `install_flatpaks`, `configure_snapshots`, `enable_services`, `finish`);
+`main` lists them. No config file is written here beyond what depends on the install answers
+(hostname, locale, keymap) or edits upstream defaults (pacman.conf, locale.gen, GRUB): those go
+through `patch_file`/`require`, which abort if an upstream change makes an edit stop applying,
+instead of silently skipping it.
 
 ## Tests (VM)
 
 `tests/vm.sh` creates a QEMU/KVM VM (OVMF, virtio, 30 GB) in `~/arch-vm`, boots the ISO,
-runs `install.sh --test` over SSH (cloud-init injects the key), then boots the installed disk
+copies the whole repo in and runs `install.sh --test` over SSH (cloud-init injects the key), then boots the installed disk
 and checks everything (`tests/vm.sh all`). `--test` is only accepted inside a VM.

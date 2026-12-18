@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+. /usr/share/grub/grub-mkconfig_lib
+kernel=$(make_system_path_relative_to_its_root /boot/vmlinuz-linux)
+initrd=$(make_system_path_relative_to_its_root /boot/initramfs-linux.img)
+echo "Adding boot menu entry: recovery (nomodeset)" >&2
+echo "menuentry 'Arch Linux (recovery: nomodeset)' --id arch-recovery {"
+prepare_grub_to_access_device "$GRUB_DEVICE_BOOT" | sed 's/^/\t/'
+printf '\tlinux %s root=UUID=%s rw rootflags=subvol=@ %s nomodeset\n' "$kernel" "$GRUB_DEVICE_UUID" "$GRUB_CMDLINE_LINUX"
+printf '\tinitrd %s\n}\n' "$initrd"

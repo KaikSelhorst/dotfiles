@@ -1,0 +1,2 @@
+Machine-specific firewall rules: *.nft files here are loaded after /etc/nftables.conf
+(see its header). setup.sh never writes *.nft files here.

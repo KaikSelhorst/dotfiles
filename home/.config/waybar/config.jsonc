@@ -1,0 +1,39 @@
+{
+    "layer": "top",
+    "position": "top",
+    "height": 26,
+    "modules-left": ["niri/workspaces", "niri/window"],
+    "modules-center": ["clock"],
+    "modules-right": ["custom/updates", "custom/ptt", "wireplumber", "network", "cpu", "memory", "tray"],
+    "niri/window": { "max-length": 60 },
+    "clock": { "format": "{:%a %d %b  %H:%M}", "tooltip-format": "<tt>{calendar}</tt>" },
+    "custom/updates": {
+        "exec": "sys-updates",
+        "return-type": "json",
+        "interval": 3600,
+        "signal": 9,
+        "on-click": "foot -e sys-upgrade"
+    },
+    "custom/ptt": {
+        "exec": "test -e \"$XDG_RUNTIME_DIR/ptt-off\" && echo 'PTT off' || echo 'PTT'",
+        "interval": "once",
+        "signal": 8,
+        "on-click": "ptt-toggle",
+        "tooltip": false
+    },
+    "wireplumber": {
+        "format": "vol {volume}%",
+        "format-muted": "vol muted",
+        "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+        "scroll-step": 5
+    },
+    "network": {
+        "format-ethernet": "net up",
+        "format-wifi": "wifi {signalStrength}%",
+        "format-disconnected": "net down",
+        "tooltip-format": "{ifname} {ipaddr}"
+    },
+    "cpu": { "format": "cpu {usage}%", "interval": 5 },
+    "memory": { "format": "ram {percentage}%", "interval": 5 },
+    "tray": { "spacing": 8 }
+}
