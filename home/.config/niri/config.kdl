@@ -270,6 +270,8 @@ layout {
 
 // This line starts waybar, a commonly used bar for Wayland compositors.
 spawn-at-startup "waybar"
+// Wallpaper: ~/.config/wallpaper if it exists, else a solid color (set one with `wallpaper <image>`)
+spawn-at-startup "wallpaper"
 
 // To run a shell command (with variables, pipes, etc.), use spawn-sh-at-startup:
 // spawn-sh-at-startup "qs -c ~/source/qs/MyAwesomeShell"
@@ -308,6 +310,12 @@ animations {
 // Window rules let you adjust behavior for individual windows.
 // Find more information on the wiki:
 // https://niri-wm.github.io/niri/Configuration:-Window-Rules
+
+// The wallpaper also shows behind the workspaces in the overview (Mod+O)
+layer-rule {
+    match namespace="^wallpaper$"
+    place-within-backdrop true
+}
 
 // Work around WezTerm's initial configure bug
 // by setting an empty default-column-width.

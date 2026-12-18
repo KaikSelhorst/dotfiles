@@ -28,7 +28,36 @@ environment pick up changes at the next login (niri also reloads its config on s
 Machine-specific firewall openings go in `/etc/nftables.d/*.nft` (not managed here), e.g.
 `insert rule inet filter input tcp dport 8080 accept`.
 
-## Installing a new machine
+## Installing a new machine (from the Arch ISO)
 
-From the Arch ISO: clone this repo and run `arch-install/install.sh`. See
+**It erases the whole target disk.** UEFI only (no CSM/Legacy in the BIOS).
+
+1. Write the official ISO ([archlinux.org/download](https://archlinux.org/download/)) to a USB
+   stick, boot it, pick *Arch Linux install medium*. You get a root shell.
+2. Internet. Ethernet works by itself. Wi-Fi:
+   ```bash
+   iwctl device list                               # the Wi-Fi name, usually wlan0
+   iwctl station wlan0 scan
+   iwctl station wlan0 get-networks
+   iwctl station wlan0 connect "<network name>"   # asks for the password
+   ping -c 2 archlinux.org
+   ```
+3. Get this repo (the ISO has curl but no git):
+   ```bash
+   curl -fL https://github.com/KaikSelhorst/dotfiles/archive/main.tar.gz | tar xz
+   mv dotfiles-main dotfiles
+   ```
+4. Run the installer:
+   ```bash
+   bash dotfiles/arch-install/install.sh
+   ```
+   It lists the disks (size, model, bus, current partitions; the USB stick is left out) and you
+   type the number of the one to erase; on the target PC, the 1 TB Kingston NVMe. Then it asks
+   for username, hostname, password and git name/email, shows a summary and only touches the
+   disk after you type `ERASE`. Then it runs unattended (~15 min, depends on the
+   connection). Log: `/root/install.log`.
+5. When it prints *Installation complete*: `reboot` and remove the USB stick. Log in on tty1:
+   niri starts by itself. Your copy of this repo is in `~/dotfiles`.
+
+Options (`bash dotfiles/arch-install/install.sh --help`) and what gets installed:
 [arch-install/README.md](arch-install/README.md).

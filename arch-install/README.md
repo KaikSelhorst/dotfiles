@@ -5,11 +5,11 @@
 ```bash
 iwctl / or an ethernet cable   # internet is required
 # the whole dotfiles repo, not just install.sh (it applies ../setup.sh, ../system, ../home)
-pacman -Sy --noconfirm git     # the ISO has no git (installed in RAM, gone after reboot)
-git clone https://github.com/KaikSelhorst/dotfiles
+curl -fL https://github.com/KaikSelhorst/dotfiles/archive/main.tar.gz | tar xz
+mv dotfiles-main dotfiles      # the ISO has no git; the whole repo is needed, not just install.sh
 bash dotfiles/arch-install/install.sh --help         # usage and variables
-lsblk                          # confirm the disk (e.g. /dev/nvme0n1)
-DISK=/dev/nvme0n1 bash dotfiles/arch-install/install.sh
+bash dotfiles/arch-install/install.sh   # lists the disks, you pick one by number
+# or, skipping the question: DISK=/dev/nvme0n1 bash dotfiles/arch-install/install.sh
 ```
 
 The whole script is wrapped in functions and only `main` (last line) runs anything, so a
@@ -22,6 +22,8 @@ repo is left in `~/dotfiles` on the installed system.
 
 The script asks, up front and before touching the disk:
 
+0. which disk to erase (unless `DISK` is set): a numbered list with size, model, bus and current
+   partitions; the live USB stick is never listed;
 1. username (Enter = `kaik`) and hostname (Enter = `arch`), both validated;
 2. user password (twice, hidden);
 3. git name and email (Enter skips);
@@ -51,10 +53,12 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Bar | `waybar`: workspaces, window title, clock, `PTT` state (click toggles), volume (click mutes, scroll changes), network, CPU, RAM, tray. Config in `~/.config/waybar/` |
 | Theme | dark by default: GTK 3 `Adwaita-dark`, `color-scheme=prefer-dark` for GTK 4 and portal-aware apps (browsers, Electron), Qt via the gtk3 platform theme. Back to light: `gsettings set org.gnome.desktop.interface color-scheme default` |
 | Browser | **Ladybird** (`ladybird-bin` from the AUR: the official signed build, alpha), default browser; `qt6-wayland`, `ffmpeg` for video |
+| Keyring | `gnome-keyring` as the Secret Service: apps (Discord, browsers, `git credential libsecret`) keep logins encrypted; the tty login unlocks it with your password (PAM), `passwd` keeps both in step. SSH agent from gcr (`SSH_AUTH_SOCK`): `ssh-add` once per session |
+| Wallpaper | `swaybg`, started by niri: `wallpaper <image>` sets it (a copy goes to `~/.config/wallpaper`), `wallpaper --clear` goes back to the solid color; also behind the overview |
 | Lock | swaylock + swayidle: locks after 10 min, turns monitors off after 15 min, locks before suspend; `Super+Alt+L` locks immediately |
 | Audio | pipewire, pipewire-pulse, pipewire-alsa, wireplumber, rtkit (realtime priority); push-to-talk for Discord on the mouse side button (`ptt.service`) |
 | Apps | foot, fuzzel, nano (default `EDITOR`, also for `visudo`/`sudoedit`), less, man-db + man-pages, DejaVu (fallback) |
-| Font | **OpenMono Nerd** everywhere: fontconfig default for monospace, sans-serif, serif and system-ui (GTK, Qt/Ladybird, fuzzel, niri, web pages), plus foot (size 11), waybar, mako and GTK's font settings. Downloaded from the upstream GitHub release, pinned by `OPENMONO_VERSION` + `OPENMONO_SHA256` at the top of `install.sh` (update both to move to a new release). Emoji in color (Noto Color Emoji right after OpenMono, ahead of DejaVu, whose emoji are black and white; digits and ©/™ stay in OpenMono). The tty console keeps its bitmap font; Discord uses its own bundled font |
+| Font | **OpenMono Nerd** everywhere: fontconfig default for monospace, sans-serif, serif and system-ui (GTK, Qt/Ladybird, fuzzel, niri, web pages), plus foot (size 11), waybar, mako and GTK's font settings. Downloaded from the upstream GitHub release, pinned by `OPENMONO_VERSION` + `OPENMONO_SHA256` at the top of `install.sh` (update both to move to a new release). Chinese/Japanese/Korean via Noto Sans CJK. Emoji in color (Noto Color Emoji right after OpenMono, ahead of DejaVu, whose emoji are black and white; digits and ©/™ stay in OpenMono). The tty console keeps its bitmap font; Discord uses its own bundled font |
 | Development | `git` (identity from the prompts, `init.defaultBranch=main`), `base-devel` (gcc, make, fakeroot… for `makepkg`/AUR), `paru` (AUR helper: `paru -S <pkg>`, `paru` alone updates everything) |
 | Claude Code | official native installer (`~/.local/bin/claude`, self-updating); config in `~/.ai/claude` (`CLAUDE_CONFIG_DIR`, set for fish, bash and the niri session) with `model: opus`, dark theme, fullscreen TUI. Log in on the first `claude` run |
 | Shell | `fish` (login shell, own prompt with git branch), `fzf`, `zoxide`, `eza`, `bat` |

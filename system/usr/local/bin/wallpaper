@@ -1,0 +1,18 @@
+#!/bin/sh
+# wallpaper [image]: sets the wallpaper (copied to ~/.config/wallpaper, so it stays after a reboot).
+# Without an argument: shows ~/.config/wallpaper, or a solid color if there is none.
+# niri runs it at login; `wallpaper --clear` goes back to the solid color.
+set -eu
+saved="$HOME/.config/wallpaper"
+case "${1:-}" in
+  --clear) rm -f "$saved" ;;
+  "") ;;
+  *) [ -f "$1" ] || { echo "no such file: $1" >&2; exit 1; }
+     mkdir -p "$HOME/.config"; cp -f "$1" "$saved" ;;
+esac
+pkill -x swaybg 2>/dev/null || true
+if [ -f "$saved" ]; then
+  setsid -f swaybg -i "$saved" -m fill >/dev/null 2>&1
+else
+  setsid -f swaybg -c '#1e1e2e' >/dev/null 2>&1
+fi

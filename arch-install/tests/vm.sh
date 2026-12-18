@@ -9,7 +9,7 @@
 set -euo pipefail
 
 VMDIR="${VMDIR:-$HOME/arch-vm}"
-ISO="$VMDIR/iso/archlinux-2026.12.01-x86_64.iso"
+ISO="${ISO:-}"   # empty = newest archlinux-*-x86_64.iso in $VMDIR/iso (see find_iso)
 DISK_IMG="$VMDIR/disk.qcow2"
 VARS="$VMDIR/OVMF_VARS.fd"
 KEY="$VMDIR/ssh/id_ed25519"
@@ -47,7 +47,9 @@ EOS
 
 start_http() {
   pkill -f "http.server $HTTP_PORT" 2>/dev/null || true
-  (cd "$VMDIR/seed" && nohup python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 >/dev/null 2>&1 &)
+  # fully detached: it must not hold this script's stdout (a `vm.sh live | tail` would never end)
+  nohup python3 -m http.server "$HTTP_PORT" --bind 127.0.0.1 --directory "$VMDIR/seed" </dev/null >/dev/null 2>&1 &
+  disown
 }
 
 qemu_run() { # extra args
@@ -133,7 +135,25 @@ wait_poweroff() {
   return 1
 }
 
+# Newest ISO in $VMDIR/iso (dates in the name sort correctly), checked against sha256sums.txt
+# from the same mirror when it is there
+find_iso() {
+  if [[ -z $ISO ]]; then
+    ISO=$(find "$VMDIR/iso" -maxdepth 1 -name 'archlinux-*-x86_64.iso' 2>/dev/null | sort | tail -n 1)
+  fi
+  [[ -f $ISO ]] || { log "no Arch ISO in $VMDIR/iso: download archlinux-<date>-x86_64.iso + sha256sums.txt from a mirror"; return 1; }
+  local sums="$(dirname "$ISO")/sha256sums.txt" name
+  name=$(basename "$ISO")
+  if [[ -f $sums ]] && grep -q " $name\$" "$sums"; then
+    (cd "$(dirname "$ISO")" && grep " $name\$" sha256sums.txt | sha256sum -c --quiet) || { log "checksum mismatch: $ISO"; return 1; }
+  else
+    log "WARNING: $name not in sha256sums.txt, checksum not verified"
+  fi
+  log "ISO: $name"
+}
+
 cmd_live() {
+  find_iso
   stop_vm
   rm -f "$DISK_IMG"; qemu-img create -q -f qcow2 "$DISK_IMG" 30G
   cp /usr/share/OVMF/OVMF_VARS_4M.fd "$VARS"
@@ -149,13 +169,17 @@ cmd_install() {
   cmd_live
   # the whole dotfiles repo (install.sh applies ../setup.sh, ../system, ../home), without .git
   tar -C "$REPO/.." --exclude=.git -cz . | ssh "${SSH_OPTS[@]}" root@127.0.0.1 'rm -rf /root/dotfiles && mkdir /root/dotfiles && tar -xz -C /root/dotfiles'
-  log "install.sh must refuse an existing system name (http) before touching the disk"
-  if vm_ssh root "DISK=/dev/vda INSTALL_USER=http INSTALL_HOSTNAME=arch USER_PASSWORD=x GIT_NAME= GIT_EMAIL= bash /root/dotfiles/arch-install/install.sh --test" >"$VMDIR/negative.log" 2>&1; then
+  # no DISK: the disk menu (a wrong answer, then 1) through a pseudo-terminal (script), then
+  # INSTALL_USER=http must be refused before anything touches the disk
+  log "disk menu, then install.sh must refuse an existing system name (http) before touching the disk"
+  if vm_ssh root 'printf "0\n1\n" | script -qec "INSTALL_USER=http INSTALL_HOSTNAME=arch USER_PASSWORD=x GIT_NAME= GIT_EMAIL= bash /root/dotfiles/arch-install/install.sh --test" /dev/null' >"$VMDIR/negative.log" 2>&1 \
+      && ! grep -q "existing system user/group" "$VMDIR/negative.log"; then
     log "FAIL  install.sh accepted INSTALL_USER=http"; return 1
-  elif ! grep -q "existing system user/group" "$VMDIR/negative.log" || vm_ssh root 'lsblk -no NAME /dev/vda | grep -q vda1'; then
-    log "FAIL  wrong refusal or the disk was touched"; return 1
+  elif ! grep -q "1) /dev/vda" "$VMDIR/negative.log" || ! grep -q "type a number from the list" "$VMDIR/negative.log" \
+      || ! grep -q "existing system user/group" "$VMDIR/negative.log" || vm_ssh root 'lsblk -no NAME /dev/vda | grep -q vda1'; then
+    log "FAIL  disk menu, wrong refusal or the disk was touched (see $VMDIR/negative.log)"; return 1
   else
-    log "OK    INSTALL_USER=http refused, disk untouched"
+    log "OK    disk menu lists /dev/vda (CD left out), re-asks on a bad answer; INSTALL_USER=http refused, disk untouched"
   fi
   log "running install.sh --test"
   set +e
@@ -301,6 +325,12 @@ check_desktop() {
   check "OpenMono Nerd is the default for every generic family" on_vm 'for f in monospace sans-serif serif system-ui; do test "$(fc-match -f "%{family[0]}" "$f")" = "OpenMono Nerd" || exit 1; done'
   check "emoji: color font for emoji, text fonts keep digits and ©" on_vm 'for f in monospace sans-serif; do test "$(fc-match -f "%{family[0]}" "$f:charset=1f600")" = "Noto Color Emoji" && test "$(fc-match -f "%{family[0]}" "$f:charset=30 a9")" != "Noto Color Emoji" || exit 1; done'
   check "OpenMono Nerd in GTK, foot, waybar and mako" on_vm 'gsettings get org.gnome.desktop.interface font-name | grep -q "OpenMono Nerd 11" && gsettings get org.gnome.desktop.interface monospace-font-name | grep -q "OpenMono Nerd" && grep -qx "font=OpenMono Nerd:size=11" ~/.config/foot/foot.ini && grep -q "\"OpenMono Nerd\"" ~/.config/waybar/style.css && grep -qx "font=OpenMono Nerd 11" ~/.config/mako/config'
+  # the tty login (PAM) unlocked the login keyring: a secret goes in and comes back without a prompt
+  check "keyring unlocked at login: secret stored and read back, no prompt" on_vm 'printf vm-secret | timeout 10 secret-tool store --label=vm-test vmtest key && test "$(timeout 10 secret-tool lookup vmtest key)" = vm-secret && test -f ~/.local/share/keyrings/login.keyring && timeout 10 secret-tool clear vmtest key'
+  check "SSH agent (gcr) in the session holds a key" on_vm 'a=/run/user/$(id -u)/gcr/ssh; systemctl --user show-environment | grep -qx "SSH_AUTH_SOCK=$a" && k=$(mktemp -u) && ssh-keygen -q -t ed25519 -N "" -f "$k" && SSH_AUTH_SOCK=$a ssh-add -q "$k" && SSH_AUTH_SOCK=$a ssh-add -l | grep -q ED25519; r=$?; SSH_AUTH_SOCK=$a ssh-add -D -q 2>/dev/null; rm -f "$k" "$k.pub"; exit $r'
+  check "wallpaper: swaybg started by niri (solid color, no image yet)" on_vm 'pgrep -ax swaybg | grep -q -- "-c #1e1e2e"'
+  check "wallpaper <image> switches to it and keeps a copy; --clear goes back" on_vm 'export WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC | base64 -d > /tmp/w.png && wallpaper /tmp/w.png && sleep 1 && cmp -s /tmp/w.png ~/.config/wallpaper && pgrep -ax swaybg | grep -q -- "-i $HOME/.config/wallpaper" && wallpaper --clear && sleep 1 && test ! -e ~/.config/wallpaper && pgrep -ax swaybg | grep -q -- "-c"'
+  check "CJK text has a font (Noto Sans CJK)" on_vm 'fc-match -f "%{family[0]}" "sans-serif:charset=3042" | grep -q "Noto Sans CJK"'
   check "dark theme: Adwaita-dark exists for GTK 3" on_vm 'test -f /usr/share/themes/Adwaita-dark/gtk-3.0/gtk.css'
   check "dark theme: Qt uses gtk3 platform theme" on_vm 'systemctl --user show-environment | grep -qx QT_QPA_PLATFORMTHEME=gtk3'
 }
@@ -407,8 +437,11 @@ check_journal() {
   log "journalctl -p 3 -b:"
   on_vm 'journalctl -p 3 -b --no-pager' | tee "$VMDIR/journal-p3.txt"
   # self-inflicted: the polkit check cancels its own password prompt, the coredump check
-  # crashes a bash on purpose
+  # crashes a bash on purpose. gkr-pam at the tty login: PAM's auth step runs before the user
+  # session (and the keyring daemon) exists; the session step starts it and unlocks the keyring
+  # (the keyring check proves it)
   if grep -v -e '^-- ' -e 'TDX not supported' -e 'polkit-agent-helper-1\[[0-9]*\]: pam_unix(polkit-1:auth)' \
+       -e 'login\[[0-9]*\]: gkr-pam: unable to locate daemon control file' \
        -e 'systemd-coredump\[[0-9]*\]: Process [0-9]* (bash) of user [0-9]* terminated abnormally without generating a coredump' \
        "$VMDIR/journal-p3.txt" | grep -q .; then
     log "FAIL  journal has errors beyond the known VM ones"; FAIL=1

@@ -13,7 +13,7 @@
 set -Eeuo pipefail
 
 # ---------------------------------------------------------------- configuration
-DISK="${DISK:-}"                 # e.g. /dev/nvme0n1 (prefer /dev/disk/by-id/...)
+DISK="${DISK:-}"                 # empty = pick from a list; or e.g. /dev/nvme0n1, /dev/disk/by-id/...
 INSTALL_USER="${INSTALL_USER:-}"          # empty = ask
 INSTALL_HOSTNAME="${INSTALL_HOSTNAME:-}"  # empty = ask
 USER_PASSWORD="${USER_PASSWORD:-}"        # empty = ask
@@ -56,6 +56,8 @@ PACKAGES=(
   foot fuzzel ttf-dejavu
   # color emoji (Discord uses its own; everything else: browser, notifications, terminal)
   noto-fonts-emoji
+  # Chinese/Japanese/Korean text (Discord, web pages): without it those characters are boxes
+  noto-fonts-cjk
   # memory
   zram-generator
   # btrfs tools; snapper + snap-pac: a root snapshot before and after every pacman transaction
@@ -83,6 +85,9 @@ PACKAGES=(
   # desktop plumbing: notifications (D-Bus activated), password prompts for apps that need
   # admin rights (polkit agent), clipboard from the terminal (wl-copy / wl-paste)
   mako polkit-gnome wl-clipboard
+  # keyring (Secret Service: apps keep logins/tokens encrypted, unlocked by the login password)
+  # + SSH agent (gcr-ssh-agent); wallpaper (niri draws no background)
+  gnome-keyring swaybg
   # notify-send: scripts and terminal apps send desktop notifications through it
   libnotify
   # sandboxed apps from Flathub (Discord comes from there, see install_flatpaks); arch-audit lists
@@ -107,10 +112,11 @@ usage() {
   cat <<'EOF'
 Usage, from the official Arch ISO (live environment), as root, from a copy of the dotfiles
 repo (install.sh applies ../setup.sh, ../system and ../home):
-  DISK=/dev/nvme0n1 bash dotfiles/arch-install/install.sh
+  bash dotfiles/arch-install/install.sh                      (asks which disk)
+  DISK=/dev/nvme0n1 bash dotfiles/arch-install/install.sh    (no question)
 
 Variables (can come from the environment):
-  DISK              target disk. IT WILL BE COMPLETELY ERASED. Required.
+  DISK              target disk. IT WILL BE COMPLETELY ERASED. Empty = choose from a list.
   INSTALL_USER      username         (asked if empty; suggestion: kaik)
   INSTALL_HOSTNAME  machine name     (asked if empty; suggestion: arch)
   USER_PASSWORD     user password    (asked if empty)
@@ -162,6 +168,42 @@ parse_args() {
 
 # ---------------------------------------------------------------- install steps
 
+# The disk the live ISO booted from (USB stick); empty when it is a CD or not found
+live_disk() {
+  local src
+  src="$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)"
+  if [[ -n $src ]]; then lsblk -no PKNAME "$src" 2>/dev/null | head -n 1; fi
+}
+
+# Numbered list of the disks that can be erased (no live USB stick, zram, loop or CD); the number
+# typed sets DISK. Size, model, bus and current partitions make the right one easy to spot.
+choose_disk() {
+  local live names=() name i ans parts
+  live=$(live_disk)
+  while read -r name; do
+    [[ $name == /dev/zram* || $(basename "$name") == "$live" ]] && continue
+    names+=("$name")
+  done < <(lsblk -dnpo NAME,TYPE | awk '$2 == "disk" { print $1 }')
+  (( ${#names[@]} )) || die "no disk to install to (the live USB stick is never listed)"
+
+  echo
+  echo "Disks (the live USB stick is not listed):"
+  for i in "${!names[@]}"; do
+    parts=$(lsblk -nro FSTYPE,LABEL "${names[i]}" | awk 'NR > 1 && $1 != "" { printf "%s%s ", $1, ($2 != "" ? ":" $2 : "") }')
+    printf '  %d) %-14s %7s  %-24s %-5s %s\n' $((i + 1)) "${names[i]}" \
+      "$(lsblk -dno SIZE "${names[i]}" | tr -d ' ')" "$(lsblk -dno MODEL "${names[i]}" | sed 's/ *$//')" \
+      "$(lsblk -dno TRAN "${names[i]}")" "${parts:-(empty)}"
+  done
+  local range=1
+  if (( ${#names[@]} > 1 )); then range="1-${#names[@]}"; fi
+  while :; do
+    read -rp "Disk to ERASE [$range]: " ans </dev/tty || die "no terminal to ask for the disk: set DISK"
+    [[ $ans =~ ^[0-9]+$ ]] && (( ans >= 1 && ans <= ${#names[@]} )) && break
+    echo "type a number from the list."
+  done
+  DISK=${names[ans - 1]}
+}
+
 # Refuses to run anywhere but the live ISO, in UEFI, on a whole disk that is not the USB stick
 preflight_checks() {
   log "Checks"
@@ -170,17 +212,14 @@ preflight_checks() {
   [[ -d /sys/firmware/efi/efivars ]] || die "not booted in UEFI mode"
   [[ -x $DOTFILES/setup.sh && -d $DOTFILES/system && -d $DOTFILES/home ]] \
     || die "dotfiles not found at $DOTFILES: run install.sh from a copy of the whole repo"
-  [[ -n $DISK ]] || die "DISK is not set. E.g.: DISK=/dev/nvme0n1 bash install.sh"
+  if [[ -z $DISK ]]; then choose_disk; fi
   DISK_DEV="$(readlink -f "$DISK")"
   [[ -b $DISK_DEV ]] || die "$DISK is not a block device"
   [[ $(lsblk -dno TYPE "$DISK_DEV") == disk ]] || die "$DISK_DEV is not a whole disk"
 
-  # Never erase the live ISO's own USB stick
-  local live_src virt
-  live_src="$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)"
-  if [[ -n $live_src ]] && [[ "$(lsblk -no PKNAME "$live_src" 2>/dev/null)" == "$(basename "$DISK_DEV")" ]]; then
-    die "$DISK_DEV is the live ISO disk"
-  fi
+  # Never erase the live ISO's own USB stick (DISK given by hand can still point at it)
+  local virt
+  [[ $(live_disk) != "$(basename "$DISK_DEV")" ]] || die "$DISK_DEV is the live ISO disk"
 
   if (( TEST_MODE )); then
     virt="$(systemd-detect-virt --vm || true)"
@@ -388,6 +427,18 @@ configure_security() {
   if [[ -e /mnt/usr/bin/ksu ]]; then chmod u-s /mnt/usr/bin/ksu; fi
 }
 
+# gnome-keyring unlocked by the tty login (no display manager): the PAM module gets the password
+# at login and unlocks (or creates) the "login" keyring; passwd keeps its password in step.
+configure_keyring() {
+  log "Keyring unlock at login (PAM)"
+  patch_file /mnt/etc/pam.d/login \
+    -e '/^auth[[:space:]]\+include[[:space:]]\+system-local-login/a auth       optional     pam_gnome_keyring.so' \
+    -e '/^session[[:space:]]\+include[[:space:]]\+system-local-login/a session    optional     pam_gnome_keyring.so auto_start'
+  require /mnt/etc/pam.d/login '^auth .*pam_gnome_keyring.so$'
+  require /mnt/etc/pam.d/login '^session .*pam_gnome_keyring.so auto_start$'
+  echo 'password   optional     pam_gnome_keyring.so' >> /mnt/etc/pam.d/passwd
+}
+
 configure_boot() {
   log "GRUB"
   local grub_default=/mnt/etc/default/grub cmdline="zswap.enabled=0"
@@ -557,7 +608,7 @@ enable_services() {
   chroot_run "systemctl enable ${services[*]}"
   # GNOME file indexer (comes with nautilus from the gnome portal): never run it
   chroot_run "systemctl --global mask localsearch-3.service localsearch-control-3.service localsearch-writeback-3.service"
-  chroot_run "systemctl --global enable ptt.service"
+  chroot_run "systemctl --global enable ptt.service gnome-keyring-daemon.socket gcr-ssh-agent.socket"
   # Last step that touches /etc/resolv.conf: earlier steps need the live ISO's DNS in the chroot
   ln -sf ../run/systemd/resolve/stub-resolv.conf /mnt/etc/resolv.conf
 }
@@ -597,6 +648,7 @@ main() {
 
   configure_system
   configure_security
+  configure_keyring
   configure_boot
 
   create_user
