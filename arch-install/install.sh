@@ -2,22 +2,10 @@
 # =============================================================================
 # Minimal installer: Arch Linux + niri (Wayland)
 # Target: Ryzen 7 5700G + RX 9070 XT (RDNA4), UEFI, NVMe
+# Usage and variables: see usage() below, or run with --help.
 #
-# Run from the official Arch ISO (live environment), as root:
-#   DISK=/dev/nvme0n1 bash install.sh
-#
-# Variables (can come from the environment):
-#   DISK              target disk. IT WILL BE COMPLETELY ERASED. Required.
-#   INSTALL_USER      username         (asked if empty; suggestion: kaik)
-#   INSTALL_HOSTNAME  machine name     (asked if empty; suggestion: arch)
-#   USER_PASSWORD     user password    (asked if empty)
-#   GIT_NAME          git user.name    (asked if unset; empty = skip)
-#   GIT_EMAIL         git user.email   (asked if unset; empty = skip)
-#   SSH_PUBKEY        optional: installs openssh and authorizes this key
-#
-# Flags:
-#   --test   VM test mode: skips the confirmation (only accepted inside a
-#            virtual machine) and adds a serial console to the kernel.
+# Layout: configuration, helpers, one function per install step, main() at the
+# end. Nothing runs until the last line, so a truncated download never executes.
 # =============================================================================
 set -Eeuo pipefail
 
@@ -75,18 +63,32 @@ PACKAGES=(
   qt6-wayland ffmpeg
 )
 
-# ---------------------------------------------------------------- helpers
-TEST_MODE=0
-for arg in "$@"; do
-  case "$arg" in
-    --test) TEST_MODE=1 ;;
-    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
-    *) echo "unknown argument: $arg" >&2; exit 2 ;;
-  esac
-done
-
+# ladybird-bin repackages the official Ladybird .deb; makepkg checks its signature
+# against this key (also pinned in the PKGBUILD)
+LADYBIRD_KEY=4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE
 LOG=/root/install.log
-exec > >(tee -a "$LOG") 2>&1
+
+# ---------------------------------------------------------------- helpers
+usage() {
+  cat <<'EOF'
+Usage, from the official Arch ISO (live environment), as root:
+  curl -fsSLO <raw URL of install.sh>
+  DISK=/dev/nvme0n1 bash install.sh
+
+Variables (can come from the environment):
+  DISK              target disk. IT WILL BE COMPLETELY ERASED. Required.
+  INSTALL_USER      username         (asked if empty; suggestion: kaik)
+  INSTALL_HOSTNAME  machine name     (asked if empty; suggestion: arch)
+  USER_PASSWORD     user password    (asked if empty)
+  GIT_NAME          git user.name    (asked if unset; empty = skip)
+  GIT_EMAIL         git user.email   (asked if unset; empty = skip)
+  SSH_PUBKEY        optional: installs openssh and authorizes this key
+
+Flags:
+  --test   VM test mode: skips the confirmation (only accepted inside a
+           virtual machine) and adds a serial console to the kernel.
+EOF
+}
 
 log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
 die()  { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -97,179 +99,224 @@ part() { if [[ $DISK_DEV =~ [0-9]$ ]]; then echo "${DISK_DEV}p$1"; else echo "${
 
 chroot_run() { arch-chroot /mnt /bin/bash -euo pipefail -c "$1"; }
 
-# ---------------------------------------------------------------- checks
-log "Checks"
-[[ $EUID -eq 0 ]] || die "run as root"
-[[ -d /run/archiso ]] || die "this script only runs from the Arch live ISO"
-[[ -d /sys/firmware/efi/efivars ]] || die "not booted in UEFI mode"
-[[ -n $DISK ]] || die "DISK is not set. E.g.: DISK=/dev/nvme0n1 bash install.sh"
-DISK_DEV="$(readlink -f "$DISK")"
-[[ -b $DISK_DEV ]] || die "$DISK is not a block device"
-[[ $(lsblk -dno TYPE "$DISK_DEV") == disk ]] || die "$DISK_DEV is not a whole disk"
+# sed -i that fails loudly when it changes nothing: edits on upstream default files
+# (niri config, pacman.conf, locale.gen) must never be skipped silently.
+patch_file() {
+  local file=$1 before; shift
+  before=$(md5sum < "$file")
+  sed -i "$@" "$file"
+  [[ $(md5sum < "$file") != "$before" ]] || die "edit did not apply to $file: $*"
+}
 
-# Never erase the live ISO's own USB stick
-live_src="$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)"
-if [[ -n $live_src ]] && [[ "$(lsblk -no PKNAME "$live_src" 2>/dev/null)" == "$(basename "$DISK_DEV")" ]]; then
-  die "$DISK_DEV is the live ISO disk"
-fi
+# Fails when a file lacks a pattern (same reason as patch_file)
+require() { grep -q -- "$2" "$1" || die "$1: expected '$2' (upstream default changed?)"; }
 
-if (( TEST_MODE )); then
-  virt="$(systemd-detect-virt --vm || true)"
-  [[ $virt != none && -n $virt ]] || die "--test is only allowed inside a VM"
-  echo "test mode (VM: $virt)"
-fi
+# Files under the home are written as root; hand them back to the user
+chown_home() { chroot_run "chown -R $INSTALL_USER:$INSTALL_USER /home/$INSTALL_USER"; }
 
-curl -fsS --max-time 15 -o /dev/null https://archlinux.org || die "no internet connection"
-timedatectl set-ntp true
+parse_args() {
+  TEST_MODE=0
+  local arg
+  for arg in "$@"; do
+    case "$arg" in
+      --test) TEST_MODE=1 ;;
+      -h|--help) usage; exit 0 ;;
+      *) echo "unknown argument: $arg" >&2; usage >&2; exit 2 ;;
+    esac
+  done
+}
 
-# ---------------------------------------------------------------- user input
+# ---------------------------------------------------------------- install steps
+
+# Refuses to run anywhere but the live ISO, in UEFI, on a whole disk that is not the USB stick
+preflight_checks() {
+  log "Checks"
+  [[ $EUID -eq 0 ]] || die "run as root"
+  [[ -d /run/archiso ]] || die "this script only runs from the Arch live ISO"
+  [[ -d /sys/firmware/efi/efivars ]] || die "not booted in UEFI mode"
+  [[ -n $DISK ]] || die "DISK is not set. E.g.: DISK=/dev/nvme0n1 bash install.sh"
+  DISK_DEV="$(readlink -f "$DISK")"
+  [[ -b $DISK_DEV ]] || die "$DISK is not a block device"
+  [[ $(lsblk -dno TYPE "$DISK_DEV") == disk ]] || die "$DISK_DEV is not a whole disk"
+
+  # Never erase the live ISO's own USB stick
+  local live_src virt
+  live_src="$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)"
+  if [[ -n $live_src ]] && [[ "$(lsblk -no PKNAME "$live_src" 2>/dev/null)" == "$(basename "$DISK_DEV")" ]]; then
+    die "$DISK_DEV is the live ISO disk"
+  fi
+
+  if (( TEST_MODE )); then
+    virt="$(systemd-detect-virt --vm || true)"
+    [[ $virt != none && -n $virt ]] || die "--test is only allowed inside a VM"
+    echo "test mode (VM: $virt)"
+  fi
+
+  curl -fsS --max-time 15 -o /dev/null https://archlinux.org || die "no internet connection"
+  timedatectl set-ntp true
+}
+
 # Values passed through the environment are used as-is (still validated); the rest is asked.
-USER_RE='^[a-z_][a-z0-9_-]{0,31}$'
-HOST_RE='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+ask_settings() {
+  USER_RE='^[a-z_][a-z0-9_-]{0,31}$'
+  HOST_RE='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
 
-if [[ -z $INSTALL_USER ]]; then
-  while :; do
-    read -rp "Username [$DEFAULT_USER]: " INSTALL_USER </dev/tty
-    INSTALL_USER=${INSTALL_USER:-$DEFAULT_USER}
-    [[ $INSTALL_USER =~ $USER_RE && $INSTALL_USER != root ]] && break
-    echo "invalid: lowercase letters, digits, '-' and '_', starting with a letter or '_' (max 32), not root."
-  done
-fi
-[[ $INSTALL_USER =~ $USER_RE && $INSTALL_USER != root ]] || die "invalid INSTALL_USER: $INSTALL_USER"
+  if [[ -z $INSTALL_USER ]]; then
+    while :; do
+      read -rp "Username [$DEFAULT_USER]: " INSTALL_USER </dev/tty
+      INSTALL_USER=${INSTALL_USER:-$DEFAULT_USER}
+      [[ $INSTALL_USER =~ $USER_RE && $INSTALL_USER != root ]] && break
+      echo "invalid: lowercase letters, digits, '-' and '_', starting with a letter or '_' (max 32), not root."
+    done
+  fi
+  [[ $INSTALL_USER =~ $USER_RE && $INSTALL_USER != root ]] || die "invalid INSTALL_USER: $INSTALL_USER"
 
-if [[ -z $INSTALL_HOSTNAME ]]; then
-  while :; do
-    read -rp "Hostname [$DEFAULT_HOSTNAME]: " INSTALL_HOSTNAME </dev/tty
-    INSTALL_HOSTNAME=${INSTALL_HOSTNAME:-$DEFAULT_HOSTNAME}
-    [[ $INSTALL_HOSTNAME =~ $HOST_RE ]] && break
-    echo "invalid: lowercase letters, digits and '-', not starting/ending with '-' (max 63)."
-  done
-fi
-[[ $INSTALL_HOSTNAME =~ $HOST_RE ]] || die "invalid INSTALL_HOSTNAME: $INSTALL_HOSTNAME"
+  if [[ -z $INSTALL_HOSTNAME ]]; then
+    while :; do
+      read -rp "Hostname [$DEFAULT_HOSTNAME]: " INSTALL_HOSTNAME </dev/tty
+      INSTALL_HOSTNAME=${INSTALL_HOSTNAME:-$DEFAULT_HOSTNAME}
+      [[ $INSTALL_HOSTNAME =~ $HOST_RE ]] && break
+      echo "invalid: lowercase letters, digits and '-', not starting/ending with '-' (max 63)."
+    done
+  fi
+  [[ $INSTALL_HOSTNAME =~ $HOST_RE ]] || die "invalid INSTALL_HOSTNAME: $INSTALL_HOSTNAME"
 
-if [[ -z $USER_PASSWORD ]]; then
-  while :; do
-    read -rsp "Password for $INSTALL_USER: " p1 </dev/tty; echo
-    read -rsp "Repeat the password: " p2 </dev/tty; echo
-    [[ -n $p1 && $p1 == "$p2" ]] && { USER_PASSWORD=$p1; break; }
-    echo "passwords empty or different, try again."
-  done
-  unset p1 p2
-fi
+  if [[ -z $USER_PASSWORD ]]; then
+    local p1 p2
+    while :; do
+      read -rsp "Password for $INSTALL_USER: " p1 </dev/tty; echo
+      read -rsp "Repeat the password: " p2 </dev/tty; echo
+      [[ -n $p1 && $p1 == "$p2" ]] && { USER_PASSWORD=$p1; break; }
+      echo "passwords empty or different, try again."
+    done
+    unset p1 p2
+  fi
 
-EMAIL_RE='^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'
-if [[ -z ${GIT_NAME+x} ]]; then
-  read -rp "Git name, e.g. Jane Doe (Enter to skip): " GIT_NAME </dev/tty
-fi
-if [[ -z ${GIT_EMAIL+x} ]]; then
-  while :; do
-    read -rp "Git email (Enter to skip): " GIT_EMAIL </dev/tty
-    [[ -z $GIT_EMAIL || $GIT_EMAIL =~ $EMAIL_RE ]] && break
-    echo "invalid email."
-  done
-fi
-[[ -z $GIT_EMAIL || $GIT_EMAIL =~ $EMAIL_RE ]] || die "invalid GIT_EMAIL: $GIT_EMAIL"
+  EMAIL_RE='^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'
+  if [[ -z ${GIT_NAME+x} ]]; then
+    read -rp "Git name, e.g. Jane Doe (Enter to skip): " GIT_NAME </dev/tty
+  fi
+  if [[ -z ${GIT_EMAIL+x} ]]; then
+    while :; do
+      read -rp "Git email (Enter to skip): " GIT_EMAIL </dev/tty
+      [[ -z $GIT_EMAIL || $GIT_EMAIL =~ $EMAIL_RE ]] && break
+      echo "invalid email."
+    done
+  fi
+  [[ -z $GIT_EMAIL || $GIT_EMAIL =~ $EMAIL_RE ]] || die "invalid GIT_EMAIL: $GIT_EMAIL"
 
-# ---------------------------------------------------------------- confirmation
-echo
-echo "Summary:"
-echo "  disk:      $DISK_DEV"
-echo "  user:      $INSTALL_USER (sudo via wheel; root locked)"
-echo "  hostname:  $INSTALL_HOSTNAME"
-echo "  git:       ${GIT_NAME:-(no name)} <${GIT_EMAIL:-no email}>"
-echo "  locale:    $LOCALE, keyboard $KEYMAP, timezone $TIMEZONE"
-echo
-lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL "$DISK_DEV"
-if (( TEST_MODE )); then
-  echo "test mode: skipping confirmation"
-else
+  HOME_DIR="/mnt/home/$INSTALL_USER"
+}
+
+confirm_erase() {
   echo
-  echo "EVERYTHING on $DISK_DEV will be ERASED."
-  read -rp "Type ERASE to continue: " ans </dev/tty
-  [[ $ans == ERASE ]] || die "cancelled"
-fi
+  echo "Summary:"
+  echo "  disk:      $DISK_DEV"
+  echo "  user:      $INSTALL_USER (sudo via wheel; root locked)"
+  echo "  hostname:  $INSTALL_HOSTNAME"
+  echo "  git:       ${GIT_NAME:-(no name)} <${GIT_EMAIL:-no email}>"
+  echo "  locale:    $LOCALE, keyboard $KEYMAP, timezone $TIMEZONE"
+  echo
+  lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL "$DISK_DEV"
+  if (( TEST_MODE )); then
+    echo "test mode: skipping confirmation"
+  else
+    echo
+    echo "EVERYTHING on $DISK_DEV will be ERASED."
+    local ans
+    read -rp "Type ERASE to continue: " ans </dev/tty
+    [[ $ans == ERASE ]] || die "cancelled"
+  fi
+}
 
-# ---------------------------------------------------------------- mirrors and pacman
-log "Brazilian mirrors (reflector)"
-sed -i 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
-if reflector --country Brazil --protocol https --age 48 --latest 10 --sort rate \
-      --save /etc/pacman.d/mirrorlist; then
-  # global fallback (CDN) in case the Brazilian mirrors go down
-  echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' >> /etc/pacman.d/mirrorlist
-else
-  echo "reflector failed; keeping the current mirrorlist"
-fi
-grep '^Server' /etc/pacman.d/mirrorlist
-pacman -Sy --noconfirm --needed archlinux-keyring
+# Live ISO side: fast Brazilian mirrors for pacstrap
+setup_mirrors() {
+  log "Brazilian mirrors (reflector)"
+  sed -i 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
+  if reflector --country Brazil --protocol https --age 48 --latest 10 --sort rate \
+        --save /etc/pacman.d/mirrorlist; then
+    # global fallback (CDN) in case the Brazilian mirrors go down
+    echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' >> /etc/pacman.d/mirrorlist
+  else
+    echo "reflector failed; keeping the current mirrorlist"
+  fi
+  grep '^Server' /etc/pacman.d/mirrorlist
+  pacman -Sy --noconfirm --needed archlinux-keyring
+}
 
-# ---------------------------------------------------------------- disk
-log "Partitioning $DISK_DEV (GPT: ESP ${ESP_SIZE} + ext4 root)"
-umount -R /mnt 2>/dev/null || true
-swapoff -a || true
-wipefs -af "$DISK_DEV"
-sgdisk --zap-all "$DISK_DEV"
-sgdisk -n1:0:+"$ESP_SIZE" -t1:ef00 -c1:EFI \
-       -n2:0:0            -t2:8304 -c2:root "$DISK_DEV"
-partprobe "$DISK_DEV" || true
-udevadm settle
+partition_disk() {
+  log "Partitioning $DISK_DEV (GPT: ESP ${ESP_SIZE} + ext4 root)"
+  umount -R /mnt 2>/dev/null || true
+  swapoff -a || true
+  wipefs -af "$DISK_DEV"
+  sgdisk --zap-all "$DISK_DEV"
+  sgdisk -n1:0:+"$ESP_SIZE" -t1:ef00 -c1:EFI \
+         -n2:0:0            -t2:8304 -c2:root "$DISK_DEV"
+  partprobe "$DISK_DEV" || true
+  udevadm settle
 
-ESP="$(part 1)"; ROOT="$(part 2)"
-for _ in {1..20}; do [[ -b $ESP && -b $ROOT ]] && break; sleep 0.5; done
-[[ -b $ESP && -b $ROOT ]] || die "partitions $ESP / $ROOT did not show up"
-# Leftovers from old systems (Windows NTFS/BitLocker) inside the new partitions
-wipefs -af "$ESP" "$ROOT"
-mkfs.fat -F32 -n EFI "$ESP"
-mkfs.ext4 -F -L root "$ROOT"
+  ESP="$(part 1)"; ROOT="$(part 2)"
+  for _ in {1..20}; do [[ -b $ESP && -b $ROOT ]] && break; sleep 0.5; done
+  [[ -b $ESP && -b $ROOT ]] || die "partitions $ESP / $ROOT did not show up"
+  # Leftovers from old systems (Windows NTFS/BitLocker) inside the new partitions
+  wipefs -af "$ESP" "$ROOT"
+  mkfs.fat -F32 -n EFI "$ESP"
+  mkfs.ext4 -F -L root "$ROOT"
 
-mount -o noatime "$ROOT" /mnt
-mount --mkdir -o noatime,fmask=0077,dmask=0077 "$ESP" /mnt/boot
+  mount -o noatime "$ROOT" /mnt
+  mount --mkdir -o noatime,fmask=0077,dmask=0077 "$ESP" /mnt/boot
+}
 
-# ---------------------------------------------------------------- initramfs pre-config
 # Written BEFORE pacstrap: the linux package hook builds the initramfs only once,
 # already with the keymap, amdgpu and no fallback image.
-log "Pre-configuring initramfs"
-mkdir -p /mnt/etc/mkinitcpio.conf.d /mnt/etc/mkinitcpio.d
-echo "KEYMAP=$KEYMAP" > /mnt/etc/vconsole.conf
-# Make sure amdgpu is in the initramfs (early KMS) even if autodetect misses it
-echo 'MODULES=(amdgpu)' > /mnt/etc/mkinitcpio.conf.d/amdgpu.conf
-# Default image only; recovery uses nomodeset (see boot entries)
-cat > /mnt/etc/mkinitcpio.d/linux.preset <<'EOF'
+preconfigure_initramfs() {
+  log "Pre-configuring initramfs"
+  mkdir -p /mnt/etc/mkinitcpio.conf.d /mnt/etc/mkinitcpio.d
+  echo "KEYMAP=$KEYMAP" > /mnt/etc/vconsole.conf
+  # Make sure amdgpu is in the initramfs (early KMS) even if autodetect misses it
+  echo 'MODULES=(amdgpu)' > /mnt/etc/mkinitcpio.conf.d/amdgpu.conf
+  # Default image only; recovery uses nomodeset (see boot entries)
+  cat > /mnt/etc/mkinitcpio.d/linux.preset <<'EOF'
 ALL_kver="/boot/vmlinuz-linux"
 PRESETS=('default')
 default_image="/boot/initramfs-linux.img"
 EOF
+}
 
-# ---------------------------------------------------------------- pacstrap
-log "Installing packages"
-pkgs=("${PACKAGES[@]}")
-[[ -n $SSH_PUBKEY ]] && pkgs+=(openssh)
-pacstrap -K /mnt "${pkgs[@]}"
-[[ -f /mnt/boot/initramfs-linux.img ]] || chroot_run "mkinitcpio -P"
+install_packages() {
+  log "Installing packages"
+  local pkgs=("${PACKAGES[@]}")
+  if [[ -n $SSH_PUBKEY ]]; then pkgs+=(openssh); fi
+  pacstrap -K /mnt "${pkgs[@]}"
+  [[ -f /mnt/boot/initramfs-linux.img ]] || chroot_run "mkinitcpio -P"
 
-genfstab -U /mnt >> /mnt/etc/fstab
-cat /mnt/etc/fstab
+  genfstab -U /mnt >> /mnt/etc/fstab
+  cat /mnt/etc/fstab
+}
 
-# ---------------------------------------------------------------- system
-log "Configuring the system"
-sed -i -e 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' -e 's/^#Color/Color/' /mnt/etc/pacman.conf
+configure_system() {
+  log "Configuring the system"
+  patch_file /mnt/etc/pacman.conf -e 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' -e 's/^#Color/Color/'
+  require /mnt/etc/pacman.conf '^Color'
+  require /mnt/etc/pacman.conf '^ParallelDownloads = 10'
 
-ln -sf "/usr/share/zoneinfo/$TIMEZONE" /mnt/etc/localtime
-chroot_run "hwclock --systohc"
+  ln -sf "/usr/share/zoneinfo/$TIMEZONE" /mnt/etc/localtime
+  chroot_run "hwclock --systohc"
 
-sed -i -e "s/^#\($LOCALE UTF-8\)/\1/" -e 's/^#\(en_US.UTF-8 UTF-8\)/\1/' /mnt/etc/locale.gen
-chroot_run "locale-gen"
-echo "LANG=$LOCALE" > /mnt/etc/locale.conf
+  patch_file /mnt/etc/locale.gen -e "s/^#\($LOCALE UTF-8\)/\1/"
+  chroot_run "locale-gen"
+  echo "LANG=$LOCALE" > /mnt/etc/locale.conf
 
-echo "$INSTALL_HOSTNAME" > /mnt/etc/hostname
-cat > /mnt/etc/hosts <<EOF
+  echo "$INSTALL_HOSTNAME" > /mnt/etc/hostname
+  cat > /mnt/etc/hosts <<EOF
 127.0.0.1 localhost
 ::1       localhost
 127.0.1.1 $INSTALL_HOSTNAME.localdomain $INSTALL_HOSTNAME
 EOF
 
-# Keyboard layout for X11/XWayland and anything that reads it from localed
-mkdir -p /mnt/etc/X11/xorg.conf.d
-cat > /mnt/etc/X11/xorg.conf.d/00-keyboard.conf <<EOF
+  # Keyboard layout for X11/XWayland and anything that reads it from localed
+  mkdir -p /mnt/etc/X11/xorg.conf.d
+  cat > /mnt/etc/X11/xorg.conf.d/00-keyboard.conf <<EOF
 Section "InputClass"
         Identifier "system-keyboard"
         MatchIsKeyboard "on"
@@ -277,16 +324,27 @@ Section "InputClass"
 EndSection
 EOF
 
-# A hardware watchdog is useless on a desktop: fewer interrupts, faster shutdown
-mkdir -p /mnt/etc/modprobe.d
-echo 'blacklist sp5100_tco' > /mnt/etc/modprobe.d/blacklist-watchdog.conf
+  # A hardware watchdog is useless on a desktop: fewer interrupts, faster shutdown
+  mkdir -p /mnt/etc/modprobe.d
+  echo 'blacklist sp5100_tco' > /mnt/etc/modprobe.d/blacklist-watchdog.conf
 
-# ---------------------------------------------------------------- security
-log "Firewall, sysctl and hardening"
-# Firewall: drop all unsolicited inbound traffic (based on Arch's default nftables.conf)
-ssh_rule=""
-[[ -n $SSH_PUBKEY ]] && ssh_rule='    tcp dport ssh accept comment "allow sshd"'
-cat > /mnt/etc/nftables.conf <<EOF
+  # reflector.timer: refreshes the Brazilian mirrorlist weekly (same filters as the install)
+  cat > /mnt/etc/xdg/reflector/reflector.conf <<'EOF'
+--save /etc/pacman.d/mirrorlist
+--country Brazil
+--protocol https
+--age 48
+--latest 10
+--sort rate
+EOF
+}
+
+configure_security() {
+  log "Firewall, sysctl and hardening"
+  # Firewall: drop all unsolicited inbound traffic (based on Arch's default nftables.conf)
+  local ssh_rule=""
+  if [[ -n $SSH_PUBKEY ]]; then ssh_rule='    tcp dport ssh accept comment "allow sshd"'; fi
+  cat > /mnt/etc/nftables.conf <<EOF
 #!/usr/bin/nft -f
 # Inbound: only connections started by this machine, loopback, ICMP and DHCPv6.
 # To open a port: add "tcp dport <port> accept" to the input chain.
@@ -311,10 +369,10 @@ $ssh_rule
   }
 }
 EOF
-chroot_run "nft -c -f /etc/nftables.conf"   # syntax check
+  chroot_run "nft -c -f /etc/nftables.conf"   # syntax check
 
-# sysctl: hide kernel pointers, block replacing the running kernel, ignore redirects
-cat > /mnt/etc/sysctl.d/90-hardening.conf <<'EOF'
+  # sysctl: hide kernel pointers, block replacing the running kernel, ignore redirects
+  cat > /mnt/etc/sysctl.d/90-hardening.conf <<'EOF'
 kernel.kptr_restrict = 2
 kernel.kexec_load_disabled = 1
 net.ipv4.conf.all.accept_redirects = 0
@@ -325,10 +383,10 @@ net.ipv4.conf.all.send_redirects = 0
 net.ipv4.conf.default.send_redirects = 0
 EOF
 
-# ksu (Kerberos su, comes with krb5 as a curl dependency) is never used: drop setuid,
-# now and on every upgrade
-mkdir -p /mnt/etc/pacman.d/hooks
-cat > /mnt/etc/pacman.d/hooks/ksu-nosuid.hook <<'EOF'
+  # ksu (Kerberos su, comes with krb5 as a curl dependency) is never used: drop setuid,
+  # now and on every upgrade
+  mkdir -p /mnt/etc/pacman.d/hooks
+  cat > /mnt/etc/pacman.d/hooks/ksu-nosuid.hook <<'EOF'
 [Trigger]
 Operation = Install
 Operation = Upgrade
@@ -340,74 +398,90 @@ Description = Removing setuid from ksu (unused)...
 When = PostTransaction
 Exec = /usr/bin/chmod u-s /usr/bin/ksu
 EOF
-[[ -e /mnt/usr/bin/ksu ]] && chmod u-s /mnt/usr/bin/ksu
+  if [[ -e /mnt/usr/bin/ksu ]]; then chmod u-s /mnt/usr/bin/ksu; fi
+}
 
-# ---------------------------------------------------------------- boot
-log "systemd-boot"
-chroot_run "bootctl install"
-ROOT_UUID="$(blkid -s UUID -o value "$ROOT")"
-BASE_CMDLINE="root=UUID=$ROOT_UUID rw zswap.enabled=0"
-(( TEST_MODE )) && BASE_CMDLINE+=" console=tty0 console=ttyS0,115200"
-CMDLINE="$BASE_CMDLINE amd_pstate=active nowatchdog quiet loglevel=3"
+configure_boot() {
+  log "systemd-boot"
+  chroot_run "bootctl install"
+  local ROOT_UUID BASE_CMDLINE CMDLINE
+  ROOT_UUID="$(blkid -s UUID -o value "$ROOT")"
+  BASE_CMDLINE="root=UUID=$ROOT_UUID rw zswap.enabled=0"
+  if (( TEST_MODE )); then BASE_CMDLINE+=" console=tty0 console=ttyS0,115200"; fi
+  CMDLINE="$BASE_CMDLINE amd_pstate=active nowatchdog quiet loglevel=3"
 
-cat > /mnt/boot/loader/loader.conf <<EOF
+  cat > /mnt/boot/loader/loader.conf <<EOF
 default arch.conf
 timeout 3
 console-mode max
 editor no
 EOF
-# microcode is already embedded in the initramfs (mkinitcpio "microcode" hook)
-cat > /mnt/boot/loader/entries/arch.conf <<EOF
+  # microcode is already embedded in the initramfs (mkinitcpio "microcode" hook)
+  cat > /mnt/boot/loader/entries/arch.conf <<EOF
 title   Arch Linux
 linux   /vmlinuz-linux
 initrd  /initramfs-linux.img
 options $CMDLINE
 EOF
-# Recovery: no video driver (nomodeset) -> always gives a tty, even if amdgpu hangs
-cat > /mnt/boot/loader/entries/arch-recovery.conf <<EOF
+  # Recovery: no video driver (nomodeset) -> always gives a tty, even if amdgpu hangs
+  cat > /mnt/boot/loader/entries/arch-recovery.conf <<EOF
 title   Arch Linux (recovery: nomodeset)
 linux   /vmlinuz-linux
 initrd  /initramfs-linux.img
 options $BASE_CMDLINE nomodeset
 EOF
+}
 
-# ---------------------------------------------------------------- zram and sysctl
-log "zram"
-cat > /mnt/etc/systemd/zram-generator.conf <<'EOF'
+configure_memory() {
+  log "zram and systemd-oomd"
+  cat > /mnt/etc/systemd/zram-generator.conf <<'EOF'
 [zram0]
 zram-size = ram / 2
 compression-algorithm = zstd
 EOF
-# ArchWiki-recommended tuning for swap on zram
-cat > /mnt/etc/sysctl.d/99-zram.conf <<'EOF'
+  # ArchWiki-recommended tuning for swap on zram
+  cat > /mnt/etc/sysctl.d/99-zram.conf <<'EOF'
 vm.swappiness = 180
 vm.watermark_boost_factor = 0
 vm.watermark_scale_factor = 125
 vm.page-cluster = 0
 EOF
 
-# ---------------------------------------------------------------- user
-log "User $INSTALL_USER"
-chroot_run "useradd -m -G wheel -s /usr/bin/fish $INSTALL_USER"
-printf '%s:%s\n' "$INSTALL_USER" "$USER_PASSWORD" | arch-chroot /mnt chpasswd
-echo '%wheel ALL=(ALL:ALL) ALL' > /mnt/etc/sudoers.d/10-wheel
-chmod 0440 /mnt/etc/sudoers.d/10-wheel
-chroot_run "visudo -cf /etc/sudoers.d/10-wheel"
-chroot_run "passwd -l root"   # root locked; administration via sudo
-# With root locked, sulogin would refuse the emergency shell (boot stuck with no shell).
-# Unencrypted disk: physical access is already full access, so allowing it costs no security.
-for unit in emergency rescue; do
-  mkdir -p "/mnt/etc/systemd/system/$unit.service.d"
-  printf '[Service]\nEnvironment=SYSTEMD_SULOGIN_FORCE=1\n' \
-    > "/mnt/etc/systemd/system/$unit.service.d/sulogin-force.conf"
-done
+  # systemd-oomd: kills the guilty cgroup before the desktop freezes when RAM + zram run out.
+  # Arch ships no policy, so: swap-based on the whole system, pressure-based on user sessions.
+  # niri itself is never picked (killing it would end the session).
+  mkdir -p /mnt/etc/systemd/system/-.slice.d /mnt/etc/systemd/system/user@.service.d \
+           /mnt/etc/systemd/user/niri.service.d
+  printf '[Slice]\nManagedOOMSwap=kill\n' > /mnt/etc/systemd/system/-.slice.d/10-oomd.conf
+  printf '[Service]\nManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=50%%\n' \
+    > /mnt/etc/systemd/system/user@.service.d/10-oomd.conf
+  printf '[Service]\nManagedOOMPreference=avoid\n' > /mnt/etc/systemd/user/niri.service.d/10-oomd.conf
+}
 
-HOME_DIR="/mnt/home/$INSTALL_USER"
+create_user() {
+  log "User $INSTALL_USER"
+  chroot_run "useradd -m -G wheel -s /usr/bin/fish $INSTALL_USER"
+  printf '%s:%s\n' "$INSTALL_USER" "$USER_PASSWORD" | arch-chroot /mnt chpasswd
+  echo '%wheel ALL=(ALL:ALL) ALL' > /mnt/etc/sudoers.d/10-wheel
+  chmod 0440 /mnt/etc/sudoers.d/10-wheel
+  chroot_run "visudo -cf /etc/sudoers.d/10-wheel"
+  chroot_run "passwd -l root"   # root locked; administration via sudo
+  # With root locked, sulogin would refuse the emergency shell (boot stuck with no shell).
+  # Unencrypted disk: physical access is already full access, so allowing it costs no security.
+  local unit
+  for unit in emergency rescue; do
+    mkdir -p "/mnt/etc/systemd/system/$unit.service.d"
+    printf '[Service]\nEnvironment=SYSTEMD_SULOGIN_FORCE=1\n' \
+      > "/mnt/etc/systemd/system/$unit.service.d/sulogin-force.conf"
+  done
+}
 
 # Logging in on tty1 starts niri (no display manager).
-# fish is the login shell; the bash block below is a fallback if the shell is ever switched back.
-mkdir -p "$HOME_DIR/.config/fish"
-cat > "$HOME_DIR/.config/fish/config.fish" <<'EOF'
+# fish is the login shell; the bash block is a fallback if the shell is ever switched back.
+configure_shell() {
+  log "Shell (fish) and git"
+  mkdir -p "$HOME_DIR/.config/fish"
+  cat > "$HOME_DIR/.config/fish/config.fish" <<'EOF'
 # Start niri when logging in on tty1
 if status is-login; and status is-interactive; and test -z "$WAYLAND_DISPLAY"; and test (tty) = /dev/tty1
     exec niri-session -l
@@ -430,7 +504,7 @@ if status is-interactive
 end
 EOF
 
-cat >> "$HOME_DIR/.bash_profile" <<'EOF'
+  cat >> "$HOME_DIR/.bash_profile" <<'EOF'
 
 # Start niri when logging in on tty1
 if [[ $- == *i* && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 ]]; then
@@ -438,14 +512,28 @@ if [[ $- == *i* && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 ]]; then
 fi
 EOF
 
-# niri config: the package default (it already starts waybar), with foot instead of
-# alacritty and the configured keyboard layout
-mkdir -p "$HOME_DIR/.config/niri"
-sed -e 's/"alacritty"/"foot"/g' -e 's/Terminal: alacritty/Terminal: foot/' \
-    /mnt/usr/share/doc/niri/default-config.kdl > "$HOME_DIR/.config/niri/config.kdl"
-sed -i "0,/xkb {/s//xkb {\n            layout \"$XKB_LAYOUT\"/" "$HOME_DIR/.config/niri/config.kdl"
-sed -i 's|{ spawn "swaylock"; }|{ spawn "swaylock" "-f" "-c" "000000"; }|' "$HOME_DIR/.config/niri/config.kdl"
-cat >> "$HOME_DIR/.config/niri/config.kdl" <<'EOF'
+  # git: identity (if given) + sane defaults. Values go through env, never through the shell string.
+  arch-chroot /mnt env GC="/home/$INSTALL_USER/.gitconfig" GN="${GIT_NAME:-}" GE="${GIT_EMAIL:-}" \
+    bash -euo pipefail -c '
+      [[ -n $GN ]] && git config --file "$GC" user.name "$GN"
+      [[ -n $GE ]] && git config --file "$GC" user.email "$GE"
+      git config --file "$GC" init.defaultBranch main
+      git config --file "$GC" pull.rebase false
+      true'
+}
+
+configure_desktop() {
+  log "Desktop: niri, waybar, dark theme"
+  # niri config: the package default (it already starts waybar), with foot instead of
+  # alacritty and the configured keyboard layout
+  local niri_cfg="$HOME_DIR/.config/niri/config.kdl"
+  mkdir -p "$HOME_DIR/.config/niri"
+  cp /mnt/usr/share/doc/niri/default-config.kdl "$niri_cfg"
+  patch_file "$niri_cfg" -e 's/"alacritty"/"foot"/g' -e 's/Terminal: alacritty/Terminal: foot/'
+  patch_file "$niri_cfg" "0,/xkb {/s//xkb {\n            layout \"$XKB_LAYOUT\"/"
+  patch_file "$niri_cfg" 's|{ spawn "swaylock"; }|{ spawn "swaylock" "-f" "-c" "000000"; }|'
+  require "$niri_cfg" '^spawn-at-startup "waybar"'
+  cat >> "$niri_cfg" <<'EOF'
 
 // ---- Screen lock ----
 // 10 min idle: lock; 15 min: turn monitors off; before suspend: lock.
@@ -461,10 +549,10 @@ spawn-at-startup "swayidle" "-w" "timeout" "600" "swaylock -f -c 000000" "timeou
 // }
 EOF
 
-# waybar: niri workspaces | clock | push-to-talk state, volume, network, cpu, ram, tray.
-# Text-only labels (no icon font needed). Clicking "PTT" pauses/resumes push-to-talk.
-mkdir -p "$HOME_DIR/.config/waybar"
-cat > "$HOME_DIR/.config/waybar/config.jsonc" <<'EOF'
+  # waybar: niri workspaces | clock | push-to-talk state, volume, network, cpu, ram, tray.
+  # Text-only labels (no icon font needed). Clicking "PTT" pauses/resumes push-to-talk.
+  mkdir -p "$HOME_DIR/.config/waybar"
+  cat > "$HOME_DIR/.config/waybar/config.jsonc" <<'EOF'
 {
     "layer": "top",
     "position": "top",
@@ -498,7 +586,7 @@ cat > "$HOME_DIR/.config/waybar/config.jsonc" <<'EOF'
     "tray": { "spacing": 8 }
 }
 EOF
-cat > "$HOME_DIR/.config/waybar/style.css" <<'EOF'
+  cat > "$HOME_DIR/.config/waybar/style.css" <<'EOF'
 * { font-family: "DejaVu Sans", sans-serif; font-size: 13px; min-height: 0; }
 window#waybar { background: #1e1e2e; color: #cdd6f4; }
 #workspaces button { padding: 0 6px; color: #6c7086; border-radius: 0; }
@@ -509,67 +597,42 @@ window#waybar { background: #1e1e2e; color: #cdd6f4; }
 #wireplumber.muted, #network.disconnected { color: #f38ba8; }
 EOF
 
-# Dark theme, system-wide default (the user can still change it with gsettings):
-# GTK 3 via gtk-theme, GTK 4/libadwaita and portal-aware apps (browsers, Electron) via color-scheme,
-# Qt apps (Ladybird) through Qt's gtk3 platform theme.
-mkdir -p /mnt/etc/dconf/profile /mnt/etc/dconf/db/local.d /mnt/etc/environment.d
-printf 'user-db:user\nsystem-db:local\n' > /mnt/etc/dconf/profile/user
-cat > /mnt/etc/dconf/db/local.d/00-dark-theme <<'EOF'
+  # Dark theme, system-wide default (the user can still change it with gsettings):
+  # GTK 3 via gtk-theme, GTK 4/libadwaita and portal-aware apps (browsers, Electron) via color-scheme,
+  # Qt apps (Ladybird) through Qt's gtk3 platform theme.
+  mkdir -p /mnt/etc/dconf/profile /mnt/etc/dconf/db/local.d /mnt/etc/environment.d
+  printf 'user-db:user\nsystem-db:local\n' > /mnt/etc/dconf/profile/user
+  cat > /mnt/etc/dconf/db/local.d/00-dark-theme <<'EOF'
 [org/gnome/desktop/interface]
 color-scheme='prefer-dark'
 gtk-theme='Adwaita-dark'
 EOF
-chroot_run "dconf update"
-echo 'QT_QPA_PLATFORMTHEME=gtk3' > /mnt/etc/environment.d/90-qt-theme.conf
+  chroot_run "dconf update"
+  echo 'QT_QPA_PLATFORMTHEME=gtk3' > /mnt/etc/environment.d/90-qt-theme.conf
+}
 
-# systemd-oomd: kills the guilty cgroup before the desktop freezes when RAM + zram run out.
-# Arch ships no policy, so: swap-based on the whole system, pressure-based on user sessions.
-# niri itself is never picked (killing it would end the session).
-mkdir -p /mnt/etc/systemd/system/-.slice.d /mnt/etc/systemd/system/user@.service.d \
-         /mnt/etc/systemd/user/niri.service.d
-printf '[Slice]\nManagedOOMSwap=kill\n' > /mnt/etc/systemd/system/-.slice.d/10-oomd.conf
-printf '[Service]\nManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=50%%\n' \
-  > /mnt/etc/systemd/system/user@.service.d/10-oomd.conf
-printf '[Service]\nManagedOOMPreference=avoid\n' > /mnt/etc/systemd/user/niri.service.d/10-oomd.conf
-
-# reflector.timer: refreshes the Brazilian mirrorlist weekly (same filters as the install)
-cat > /mnt/etc/xdg/reflector/reflector.conf <<'EOF'
---save /etc/pacman.d/mirrorlist
---country Brazil
---protocol https
---age 48
---latest 10
---sort rate
-EOF
-
-if [[ -n $SSH_PUBKEY ]]; then
-  mkdir -p /mnt/etc/ssh/sshd_config.d
-  cat > /mnt/etc/ssh/sshd_config.d/10-hardening.conf <<'EOF'
+# Only when SSH_PUBKEY is given (VM tests): key-only sshd
+configure_ssh() {
+  if [[ -n $SSH_PUBKEY ]]; then
+    mkdir -p /mnt/etc/ssh/sshd_config.d
+    cat > /mnt/etc/ssh/sshd_config.d/10-hardening.conf <<'EOF'
 # Public key only, never root
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
 EOF
-  install -d -m 700 "$HOME_DIR/.ssh"
-  echo "$SSH_PUBKEY" > "$HOME_DIR/.ssh/authorized_keys"
-  chmod 600 "$HOME_DIR/.ssh/authorized_keys"
-fi
-# git: identity (if given) + sane defaults. Values go through env, never through the shell string.
-arch-chroot /mnt env GC="/home/$INSTALL_USER/.gitconfig" GN="${GIT_NAME:-}" GE="${GIT_EMAIL:-}" \
-  bash -euo pipefail -c '
-    [[ -n $GN ]] && git config --file "$GC" user.name "$GN"
-    [[ -n $GE ]] && git config --file "$GC" user.email "$GE"
-    git config --file "$GC" init.defaultBranch main
-    git config --file "$GC" pull.rebase false
-    true'
-chroot_run "chown -R $INSTALL_USER:$INSTALL_USER /home/$INSTALL_USER"
+    install -d -m 700 "$HOME_DIR/.ssh"
+    echo "$SSH_PUBKEY" > "$HOME_DIR/.ssh/authorized_keys"
+    chmod 600 "$HOME_DIR/.ssh/authorized_keys"
+  fi
+}
 
-# ---------------------------------------------------------------- push-to-talk
-# Discord's own PTT only sees keys while an X11 window is focused. Instead, only Discord's
-# microphone stream is muted in PipeWire, and unmuted while the mouse's first side button
-# (BTN_SIDE) is held. Other apps (Meet, Zoom, ...) keep a normal mic. Discord: "Voice Activity".
-log "Push-to-talk"
-cat > /mnt/usr/local/bin/ptt-daemon <<'EOF'
+setup_push_to_talk() {
+  # Discord's own PTT only sees keys while an X11 window is focused. Instead, only Discord's
+  # microphone stream is muted in PipeWire, and unmuted while the mouse's first side button
+  # (BTN_SIDE) is held. Other apps (Meet, Zoom, ...) keep a normal mic. Discord: "Voice Activity".
+  log "Push-to-talk"
+  cat > /mnt/usr/local/bin/ptt-daemon <<'EOF'
 #!/usr/bin/env python3
 """Push-to-talk for selected apps only (user service).
 
@@ -730,7 +793,7 @@ def main():
 if __name__ == "__main__":
     main()
 EOF
-cat > /mnt/usr/local/bin/ptt-toggle <<'EOF'
+  cat > /mnt/usr/local/bin/ptt-toggle <<'EOF'
 #!/bin/sh
 # Pause/resume push-to-talk. Paused: Discord's mic always on. Resumed: muted until the button is held.
 flag="${XDG_RUNTIME_DIR:?}/ptt-off"
@@ -743,10 +806,11 @@ else
 fi
 pkill -RTMIN+8 -x waybar 2>/dev/null || true
 EOF
-chmod 755 /mnt/usr/local/bin/ptt-daemon /mnt/usr/local/bin/ptt-toggle
+  chmod 755 /mnt/usr/local/bin/ptt-daemon /mnt/usr/local/bin/ptt-toggle
+  chroot_run "python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' /usr/local/bin/ptt-daemon"
 
-mkdir -p /mnt/etc/systemd/user
-cat > /mnt/etc/systemd/user/ptt.service <<'EOF'
+  mkdir -p /mnt/etc/systemd/user
+  cat > /mnt/etc/systemd/user/ptt.service <<'EOF'
 [Unit]
 Description=Push-to-talk for Discord: its mic is unmuted only while the mouse side button is held
 After=pipewire.socket
@@ -765,72 +829,105 @@ RestartSec=2
 WantedBy=default.target
 EOF
 
-# Let the user logged in at the seat read MICE only (never keyboards), so ptt runs unprivileged
-mkdir -p /mnt/etc/udev/rules.d
-cat > /mnt/etc/udev/rules.d/70-ptt-mouse-uaccess.rules <<'EOF'
+  # Let the user logged in at the seat read MICE only (never keyboards), so ptt runs unprivileged
+  mkdir -p /mnt/etc/udev/rules.d
+  cat > /mnt/etc/udev/rules.d/70-ptt-mouse-uaccess.rules <<'EOF'
 SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"
 EOF
 
-# niri: swallow the side button (no browser "Back" while talking) + toggle bind
-sed -i '0,/^binds {/s//binds {\n    \/\/ Push-to-talk: the side button is read by ptt.service; this keeps apps from seeing it as "Back".\n    MouseBack { spawn "true"; }\n    Mod+Shift+M hotkey-overlay-title="Pause\/resume push-to-talk" { spawn "ptt-toggle"; }\n/' \
-  "$HOME_DIR/.config/niri/config.kdl"
-chroot_run "chown $INSTALL_USER:$INSTALL_USER /home/$INSTALL_USER/.config/niri/config.kdl"
+  # niri: swallow the side button (no browser "Back" while talking) + toggle bind
+  patch_file "$HOME_DIR/.config/niri/config.kdl" '0,/^binds {/s//binds {\n    \/\/ Push-to-talk: the side button is read by ptt.service; this keeps apps from seeing it as "Back".\n    MouseBack { spawn "true"; }\n    Mod+Shift+M hotkey-overlay-title="Pause\/resume push-to-talk" { spawn "ptt-toggle"; }\n/'
+}
 
-# ---------------------------------------------------------------- AUR: paru + Ladybird
-# makepkg never runs as root: the build runs as the user, allowed to call ONLY pacman
-# without a password, and only during this step. Not fatal: if the AUR is down the system
-# still works and the warning says what to run later.
-log "AUR: paru + Ladybird"
-# ladybird-bin repackages the official Ladybird .deb; makepkg checks its signature against
-# this key (pinned in the PKGBUILD too)
-LADYBIRD_KEY=4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE
-echo "$INSTALL_USER ALL=(root) NOPASSWD: /usr/bin/pacman" > /mnt/etc/sudoers.d/99-install-aur
-chmod 0440 /mnt/etc/sudoers.d/99-install-aur
-if arch-chroot /mnt sudo -u "$INSTALL_USER" -H env KEY="$LADYBIRD_KEY" bash -euo pipefail -c '
-    cd "$(mktemp -d)"
-    git clone --depth 1 https://aur.archlinux.org/paru-bin.git
-    (cd paru-bin && makepkg -si --noconfirm)
-    curl -fsSL https://apt.ladybird.org/ladybird.asc | gpg --batch --import
-    gpg --batch --list-keys "$KEY" >/dev/null
-    paru -S --noconfirm --skipreview ladybird-bin
-    gpgconf --kill all
-    rm -rf ~/.cache/paru "$PWD"'; then
-  # default browser: Ladybird
-  desktop=$(arch-chroot /mnt pacman -Qlq ladybird-bin | grep -m1 '/applications/.*\.desktop$' | xargs -r basename)
-  if [[ -n $desktop ]]; then
-    mkdir -p "$HOME_DIR/.config"
-    printf '[Default Applications]\n' > "$HOME_DIR/.config/mimeapps.list"
-    for m in text/html x-scheme-handler/http x-scheme-handler/https application/xhtml+xml; do
-      echo "$m=$desktop" >> "$HOME_DIR/.config/mimeapps.list"
-    done
+install_aur_apps() {
+  # makepkg never runs as root: the build runs as the user, allowed to call ONLY pacman
+  # without a password, and only during this step. Not fatal: if the AUR is down the system
+  # still works and the warning says what to run later.
+  log "AUR: paru + Ladybird"
+  echo "$INSTALL_USER ALL=(root) NOPASSWD: /usr/bin/pacman" > /mnt/etc/sudoers.d/99-install-aur
+  chmod 0440 /mnt/etc/sudoers.d/99-install-aur
+  if arch-chroot /mnt sudo -u "$INSTALL_USER" -H env KEY="$LADYBIRD_KEY" bash -euo pipefail -c '
+      cd "$(mktemp -d)"
+      git clone --depth 1 https://aur.archlinux.org/paru-bin.git
+      (cd paru-bin && makepkg -si --noconfirm)
+      curl -fsSL https://apt.ladybird.org/ladybird.asc | gpg --batch --import
+      gpg --batch --list-keys "$KEY" >/dev/null
+      paru -S --noconfirm --skipreview ladybird-bin
+      gpgconf --kill all
+      rm -rf ~/.cache/paru "$PWD"'; then
+    # default browser: Ladybird
+    local desktop m
+    desktop=$(arch-chroot /mnt pacman -Qlq ladybird-bin | grep -m1 '/applications/.*\.desktop$' | xargs -r basename)
+    if [[ -n $desktop ]]; then
+      mkdir -p "$HOME_DIR/.config"
+      printf '[Default Applications]\n' > "$HOME_DIR/.config/mimeapps.list"
+      for m in text/html x-scheme-handler/http x-scheme-handler/https application/xhtml+xml; do
+        echo "$m=$desktop" >> "$HOME_DIR/.config/mimeapps.list"
+      done
+    fi
+  else
+    echo "WARNING: AUR step failed; after the first login run: paru -S ladybird-bin (or rerun the paru-bin build)"
   fi
-else
-  echo "WARNING: AUR step failed; after the first login run: paru -S ladybird-bin (or rerun the paru-bin build)"
-fi
-arch-chroot /mnt sudo -u "$INSTALL_USER" gpgconf --kill all 2>/dev/null || true
-rm -f /mnt/etc/sudoers.d/99-install-aur
-chroot_run "chown -R $INSTALL_USER:$INSTALL_USER /home/$INSTALL_USER"
+  arch-chroot /mnt sudo -u "$INSTALL_USER" gpgconf --kill all 2>/dev/null || true
+  rm -f /mnt/etc/sudoers.d/99-install-aur
+}
 
-# ---------------------------------------------------------------- services
-log "Services"
-# systemd-boot-update: updates the bootloader on the ESP when systemd is upgraded
-services=(NetworkManager fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer nftables
-          systemd-oomd reflector.timer)
-[[ -n $SSH_PUBKEY ]] && services+=(sshd)
-chroot_run "systemctl enable ${services[*]}"
-# GNOME file indexer (comes with nautilus from the gnome portal): never run it
-chroot_run "systemctl --global mask localsearch-3.service localsearch-control-3.service localsearch-writeback-3.service"
-chroot_run "systemctl --global enable ptt.service"
+enable_services() {
+  log "Services"
+  # systemd-boot-update: updates the bootloader on the ESP when systemd is upgraded
+  local services=(NetworkManager fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer nftables
+            systemd-oomd reflector.timer)
+  if [[ -n $SSH_PUBKEY ]]; then services+=(sshd); fi
+  chroot_run "systemctl enable ${services[*]}"
+  # GNOME file indexer (comes with nautilus from the gnome portal): never run it
+  chroot_run "systemctl --global mask localsearch-3.service localsearch-control-3.service localsearch-writeback-3.service"
+  chroot_run "systemctl --global enable ptt.service"
+}
 
-# ---------------------------------------------------------------- finish
-log "Validating niri config"
-chroot_run "sudo -u $INSTALL_USER niri validate -c /home/$INSTALL_USER/.config/niri/config.kdl"
+finish() {
+  log "Validating niri config"
+  chroot_run "sudo -u $INSTALL_USER niri validate -c /home/$INSTALL_USER/.config/niri/config.kdl"
 
-# The pacstrap cache is just copies of the packages that were just installed
-log "Cleaning the pacman cache"
-find /mnt/var/cache/pacman/pkg -mindepth 1 -delete
+  # The pacstrap cache is just copies of the packages that were just installed
+  log "Cleaning the pacman cache"
+  find /mnt/var/cache/pacman/pkg -mindepth 1 -delete
 
-log "Installation complete. Remove the USB stick and reboot."
-install -m 600 "$LOG" /mnt/var/log/arch-install.log
-sync
-umount -R /mnt
+  log "Installation complete. Remove the USB stick and reboot."
+  chown_home
+  install -m 600 "$LOG" /mnt/var/log/arch-install.log
+  sync
+  umount -R /mnt
+}
+
+# ---------------------------------------------------------------- main
+main() {
+  parse_args "$@"
+  exec > >(tee -a "$LOG") 2>&1
+
+  preflight_checks
+  ask_settings
+  confirm_erase
+
+  setup_mirrors
+  partition_disk
+  preconfigure_initramfs
+  install_packages
+
+  configure_system
+  configure_security
+  configure_boot
+  configure_memory
+
+  create_user
+  configure_shell
+  configure_desktop
+  configure_ssh
+  setup_push_to_talk
+  chown_home
+  install_aur_apps
+
+  enable_services
+  finish
+}
+
+main "$@"
