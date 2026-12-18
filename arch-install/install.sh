@@ -62,6 +62,11 @@ PACKAGES=(
   reflector
   # Ladybird (AUR, Qt 6): native Wayland for Qt + media codecs for video/audio
   qt6-wayland ffmpeg
+  # desktop plumbing: notifications (D-Bus activated), password prompts for apps that need
+  # admin rights (polkit agent), clipboard from the terminal (wl-copy / wl-paste)
+  mako polkit-gnome wl-clipboard
+  # voice chat (push-to-talk is set up for it, see setup_push_to_talk)
+  discord
 )
 
 # ladybird-bin repackages the official Ladybird .deb; makepkg checks its signature
@@ -553,6 +558,41 @@ spawn-at-startup "swayidle" "-w" "timeout" "600" "swaylock -f -c 000000" "timeou
 //     variable-refresh-rate on-demand=true
 // }
 EOF
+
+  # polkit agent: without one, apps asking for admin rights fail silently
+  local polkit_agent=/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
+  [[ -x /mnt$polkit_agent ]] || die "polkit agent not found at $polkit_agent (package layout changed?)"
+  cat >> "$niri_cfg" <<EOF
+
+// ---- Polkit agent: password prompt when an app needs admin rights ----
+spawn-at-startup "$polkit_agent"
+EOF
+  # Mod+N dismisses notifications (mako starts by itself on the first one, via D-Bus)
+  patch_file "$niri_cfg" '0,/^binds {/s//binds {\n    Mod+N hotkey-overlay-title="Dismiss notifications" { spawn "makoctl" "dismiss" "--all"; }\n/'
+
+  # mako: same palette as waybar; critical notifications stay until dismissed
+  mkdir -p "$HOME_DIR/.config/mako"
+  cat > "$HOME_DIR/.config/mako/config" <<'EOF'
+font=DejaVu Sans 11
+background-color=#1e1e2e
+text-color=#cdd6f4
+border-color=#89b4fa
+border-size=2
+border-radius=6
+padding=10
+anchor=top-right
+max-visible=5
+default-timeout=5000
+
+[urgency=critical]
+border-color=#f38ba8
+default-timeout=0
+EOF
+
+  # Discord: the Arch package lags the upstream release by a few hours; without this Discord
+  # refuses to start ("update available") instead of waiting for pacman
+  mkdir -p "$HOME_DIR/.config/discord"
+  echo '{ "SKIP_HOST_UPDATE": true }' > "$HOME_DIR/.config/discord/settings.json"
 
   # waybar: niri workspaces | clock | push-to-talk state, volume, network, cpu, ram, tray.
   # Text-only labels (no icon font needed). Clicking "PTT" pauses/resumes push-to-talk.

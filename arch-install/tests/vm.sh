@@ -271,6 +271,15 @@ check_desktop() {
   check "waybar config is valid JSON" on_vm 'python3 -c "import json;json.load(open(\"$HOME/.config/waybar/config.jsonc\"))"'
   check "dark theme: gsettings prefer-dark + Adwaita-dark" on_vm 'gsettings get org.gnome.desktop.interface color-scheme | grep -q prefer-dark && gsettings get org.gnome.desktop.interface gtk-theme | grep -q Adwaita-dark'
   check "dark theme: portal reports color-scheme=dark to apps" on_vm 'busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme | grep -qx "v u 1"'
+  check "mako, polkit-gnome, wl-clipboard, discord installed" on_vm 'pacman -Q mako polkit-gnome wl-clipboard discord'
+  # with an agent for niri's session, an interactive check waits for the password (timeout 124);
+  # without one polkit answers at once "no agent is available" (rc 2)
+  check "polkit agent registered for the niri session" on_vm 'pgrep -f polkit-gnome-authentication-agent-1 && { timeout 4 pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$(pgrep -xo niri)" --allow-user-interaction; test $? -eq 124; }'
+  check "notification reaches mako (D-Bus activated)" on_vm 'notify-send -t 0 "vm-test" "hello" && sleep 2 && pgrep -x mako && makoctl list | grep -q vm-test && makoctl dismiss --all'
+  check "Mod+N dismisses notifications" on_vm 'grep -q "Mod+N .*makoctl" ~/.config/niri/config.kdl'
+  # wl-copy forks a server that keeps the clipboard: its output must not hold the ssh channel open
+  check "wl-copy / wl-paste work in the session" on_vm 'export WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); echo vmclip | wl-copy >/dev/null 2>&1 && test "$(timeout 5 wl-paste)" = vmclip'
+  check "discord: launcher present, host update skipped" on_vm 'command -v discord && grep -q "\"SKIP_HOST_UPDATE\": true" ~/.config/discord/settings.json'
   check "dark theme: Adwaita-dark exists for GTK 3" on_vm 'test -f /usr/share/themes/Adwaita-dark/gtk-3.0/gtk.css'
   check "dark theme: Qt uses gtk3 platform theme" on_vm 'systemctl --user show-environment | grep -qx QT_QPA_PLATFORMTHEME=gtk3'
 }
@@ -331,7 +340,8 @@ check_security() {
 check_journal() {
   log "journalctl -p 3 -b:"
   on_vm 'journalctl -p 3 -b --no-pager' | tee "$VMDIR/journal-p3.txt"
-  if grep -v -e '^-- ' -e 'TDX not supported' "$VMDIR/journal-p3.txt" | grep -q .; then
+  # polkit-agent-helper pam lines: the polkit check cancels its own password prompt on purpose
+  if grep -v -e '^-- ' -e 'TDX not supported' -e 'polkit-agent-helper-1\[[0-9]*\]: pam_unix(polkit-1:auth)' "$VMDIR/journal-p3.txt" | grep -q .; then
     log "FAIL  journal has errors beyond the known VM ones"; FAIL=1
   else log "OK    journal without relevant errors"; fi
 }
