@@ -298,6 +298,9 @@ check_desktop() {
   # wl-copy forks a server that keeps the clipboard: its output must not hold the ssh channel open
   check "wl-copy / wl-paste work in the session" on_vm 'export WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); echo vmclip | wl-copy >/dev/null 2>&1 && test "$(timeout 5 wl-paste)" = vmclip'
   check "discord: launcher present, host update skipped" on_vm 'command -v discord && grep -q "\"SKIP_HOST_UPDATE\": true" ~/.config/discord/settings.json'
+  check "OpenMono Nerd: 8 styles installed from GitHub, with licenses" on_vm 'test "$(ls /usr/share/fonts/OpenMonoNerd/*.ttf | wc -l)" -eq 8 && test -f /usr/share/licenses/openmono-nerd/OFL.txt && fc-list : family | grep -qx "OpenMono Nerd"'
+  check "OpenMono Nerd is the default for every generic family" on_vm 'for f in monospace sans-serif serif system-ui; do test "$(fc-match -f "%{family[0]}" "$f")" = "OpenMono Nerd" || exit 1; done'
+  check "OpenMono Nerd in GTK, foot, waybar and mako" on_vm 'gsettings get org.gnome.desktop.interface font-name | grep -q "OpenMono Nerd 11" && gsettings get org.gnome.desktop.interface monospace-font-name | grep -q "OpenMono Nerd" && grep -qx "font=OpenMono Nerd:size=11" ~/.config/foot/foot.ini && grep -q "\"OpenMono Nerd\"" ~/.config/waybar/style.css && grep -qx "font=OpenMono Nerd 11" ~/.config/mako/config'
   check "dark theme: Adwaita-dark exists for GTK 3" on_vm 'test -f /usr/share/themes/Adwaita-dark/gtk-3.0/gtk.css'
   check "dark theme: Qt uses gtk3 platform theme" on_vm 'systemctl --user show-environment | grep -qx QT_QPA_PLATFORMTHEME=gtk3'
 }

@@ -43,7 +43,8 @@ PACKAGES=(
   swaylock swayidle
   # audio
   pipewire pipewire-pulse pipewire-alsa wireplumber rtkit
-  # terminal, launcher and font (foot/fuzzel do not render without a font)
+  # terminal, launcher and fallback font (foot/fuzzel do not render without a font; the main
+  # font, OpenMono Nerd, comes from GitHub, see install_font)
   foot fuzzel ttf-dejavu
   # memory
   zram-generator
@@ -74,6 +75,12 @@ PACKAGES=(
 # ladybird-bin repackages the official Ladybird .deb; makepkg checks its signature
 # against this key (also pinned in the PKGBUILD)
 LADYBIRD_KEY=4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE
+
+# System-wide font: OpenMono Nerd (OFL-1.1) straight from the upstream GitHub release, pinned.
+# To update: new version + the release asset's sha256 (GitHub shows it next to the download).
+FONT="OpenMono Nerd"
+OPENMONO_VERSION=1.002
+OPENMONO_SHA256=77ecbe3fa29248543b679f8a9dbb16707074343dfe06fb42bd233fb5d11549ea
 LOG=/root/install.log
 
 # ---------------------------------------------------------------- helpers
@@ -306,6 +313,27 @@ install_packages() {
   cat /mnt/etc/fstab
 }
 
+# Downloaded on the live side and checked against the pinned sha256. Not fatal: without it
+# fontconfig falls back to DejaVu and the warning says what to do.
+install_font() {
+  log "Font: $FONT $OPENMONO_VERSION (GitHub release)"
+  local name="OpenMonoNerd-$OPENMONO_VERSION" tmp
+  local url="https://github.com/anomalyco/openmono/releases/download/v$OPENMONO_VERSION/$name.zip"
+  tmp=$(mktemp -d)
+  if curl -fsSL --retry 3 -o "$tmp/$name.zip" "$url" \
+      && echo "$OPENMONO_SHA256  $tmp/$name.zip" | sha256sum -c --quiet; then
+    bsdtar -xf "$tmp/$name.zip" -C "$tmp"
+    install -Dm644 -t /mnt/usr/share/fonts/OpenMonoNerd "$tmp/$name"/ttf/*.ttf
+    install -Dm644 -t /mnt/usr/share/licenses/openmono-nerd "$tmp/$name/OFL.txt" "$tmp/$name/NERD-FONTS.md"
+    install -Dm644 -t /mnt/usr/share/licenses/openmono-nerd/licenses "$tmp/$name"/licenses/*
+    chroot_run "fc-cache -f"
+  else
+    echo "WARNING: $FONT download or checksum failed; DejaVu is used instead. Fix: download $url,"
+    echo "         check it against OPENMONO_SHA256 and copy ttf/*.ttf to /usr/share/fonts/OpenMonoNerd"
+  fi
+  rm -rf "$tmp"
+}
+
 configure_system() {
   log "Configuring the system"
   patch_file /mnt/etc/pacman.conf -e 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' -e 's/^#Color/Color/'
@@ -411,6 +439,7 @@ When = PostTransaction
 Exec = /usr/bin/chmod u-s /usr/bin/ksu
 EOF
   if [[ -e /mnt/usr/bin/ksu ]]; then chmod u-s /mnt/usr/bin/ksu; fi
+
 }
 
 configure_boot() {
@@ -581,8 +610,8 @@ EOF
 
   # mako: same palette as waybar; critical notifications stay until dismissed
   mkdir -p "$HOME_DIR/.config/mako"
-  cat > "$HOME_DIR/.config/mako/config" <<'EOF'
-font=DejaVu Sans 11
+  cat > "$HOME_DIR/.config/mako/config" <<EOF
+font=$FONT 11
 background-color=#1e1e2e
 text-color=#cdd6f4
 border-color=#89b4fa
@@ -641,7 +670,7 @@ EOF
 }
 EOF
   cat > "$HOME_DIR/.config/waybar/style.css" <<'EOF'
-* { font-family: "DejaVu Sans", sans-serif; font-size: 13px; min-height: 0; }
+* { font-family: "OpenMono Nerd", monospace; font-size: 13px; min-height: 0; }
 window#waybar { background: #1e1e2e; color: #cdd6f4; }
 #workspaces button { padding: 0 6px; color: #6c7086; border-radius: 0; }
 #workspaces button.active { color: #cdd6f4; background: #313244; }
@@ -656,13 +685,33 @@ EOF
   # Qt apps (Ladybird) through Qt's gtk3 platform theme.
   mkdir -p /mnt/etc/dconf/profile /mnt/etc/dconf/db/local.d /mnt/etc/environment.d
   printf 'user-db:user\nsystem-db:local\n' > /mnt/etc/dconf/profile/user
-  cat > /mnt/etc/dconf/db/local.d/00-dark-theme <<'EOF'
+  cat > /mnt/etc/dconf/db/local.d/00-dark-theme <<EOF
 [org/gnome/desktop/interface]
 color-scheme='prefer-dark'
 gtk-theme='Adwaita-dark'
+font-name='$FONT 11'
+document-font-name='$FONT 11'
+monospace-font-name='$FONT 11'
 EOF
   chroot_run "dconf update"
   echo 'QT_QPA_PLATFORMTHEME=gtk3' > /mnt/etc/environment.d/90-qt-theme.conf
+
+  # Font everywhere: every generic family resolves to OpenMono Nerd first (GTK, Qt/Ladybird,
+  # fuzzel, niri, web pages asking for system-ui); DejaVu still fills glyphs it lacks.
+  # local.conf is read by 51-local.conf, before the distro defaults in 60-latin.conf.
+  cat > /mnt/etc/fonts/local.conf <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <alias binding="strong"><family>monospace</family><prefer><family>$FONT</family><family>DejaVu Sans Mono</family></prefer></alias>
+  <alias binding="strong"><family>sans-serif</family><prefer><family>$FONT</family><family>DejaVu Sans</family></prefer></alias>
+  <alias binding="strong"><family>serif</family><prefer><family>$FONT</family><family>DejaVu Serif</family></prefer></alias>
+  <alias binding="strong"><family>system-ui</family><prefer><family>$FONT</family><family>DejaVu Sans</family></prefer></alias>
+</fontconfig>
+EOF
+  # foot defaults to size 8
+  mkdir -p "$HOME_DIR/.config/foot"
+  printf '[main]\nfont=%s:size=11\n' "$FONT" > "$HOME_DIR/.config/foot/foot.ini"
 }
 
 # Only when SSH_PUBKEY is given (VM tests): key-only sshd
@@ -1049,6 +1098,7 @@ main() {
   partition_disk
   preconfigure_initramfs
   install_packages
+  install_font
 
   configure_system
   configure_security
