@@ -1,0 +1,713 @@
+#!/usr/bin/env bash
+# =============================================================================
+# Minimal installer: Arch Linux + niri (Wayland)
+# Target: Ryzen 7 5700G + RX 9070 XT (RDNA4), UEFI, NVMe
+#
+# Run from the official Arch ISO (live environment), as root:
+#   DISK=/dev/nvme0n1 bash install.sh
+#
+# Variables (can come from the environment):
+#   DISK              target disk. IT WILL BE COMPLETELY ERASED. Required.
+#   INSTALL_USER      username         (asked if empty; suggestion: kaik)
+#   INSTALL_HOSTNAME  machine name     (asked if empty; suggestion: arch)
+#   USER_PASSWORD     user password    (asked if empty)
+#   GIT_NAME          git user.name    (asked if unset; empty = skip)
+#   GIT_EMAIL         git user.email   (asked if unset; empty = skip)
+#   SSH_PUBKEY        optional: installs openssh and authorizes this key
+#
+# Flags:
+#   --test   VM test mode: skips the confirmation (only accepted inside a
+#            virtual machine) and adds a serial console to the kernel.
+# =============================================================================
+set -Eeuo pipefail
+
+# ---------------------------------------------------------------- configuration
+DISK="${DISK:-}"                 # e.g. /dev/nvme0n1 (prefer /dev/disk/by-id/...)
+INSTALL_USER="${INSTALL_USER:-}"          # empty = ask
+INSTALL_HOSTNAME="${INSTALL_HOSTNAME:-}"  # empty = ask
+USER_PASSWORD="${USER_PASSWORD:-}"        # empty = ask
+DEFAULT_USER="kaik"                       # suggestion shown in the prompt
+DEFAULT_HOSTNAME="arch"                   # suggestion shown in the prompt
+# GIT_NAME / GIT_EMAIL: unset = ask; set (even empty) = use as-is
+TIMEZONE="America/Porto_Velho"
+LOCALE="en_US.UTF-8"
+KEYMAP="us"
+XKB_LAYOUT="us"
+ESP_SIZE="1G"
+SSH_PUBKEY="${SSH_PUBKEY:-}"
+
+PACKAGES=(
+  # base
+  base linux amd-ucode sudo nano
+  # firmware for the target hardware only (the linux-firmware meta-package pulls ~420 MiB):
+  # amd = CPU/platform, amdgpu = RX 9070 XT, realtek = B550 onboard network
+  linux-firmware-amd linux-firmware-amdgpu linux-firmware-realtek
+  # network
+  networkmanager
+  # graphics (RDNA4: recent mesa; amdgpu goes into the initramfs)
+  mesa vulkan-radeon
+  # Wayland session
+  # (the gnome portal already pulls xdg-desktop-portal-gtk as a dependency)
+  niri xwayland-satellite xdg-desktop-portal-gnome polkit
+  # screen lock and idle lock
+  swaylock swayidle
+  # audio
+  pipewire pipewire-pulse pipewire-alsa wireplumber rtkit
+  # terminal, launcher and font (foot/fuzzel do not render without a font)
+  foot fuzzel ttf-dejavu
+  # memory
+  zram-generator
+  # maintenance (paccache.timer caps the pacman cache)
+  pacman-contrib
+  # development: git + toolchain for makepkg/AUR (gcc, make, fakeroot, ...)
+  git base-devel
+  # shell: fish + fuzzy finder, smart cd, modern ls/cat
+  fish fzf zoxide eza bat
+  # runtime version manager (node, python, go, ... per project or global)
+  mise
+  # push-to-talk daemon reads the mouse through evdev
+  python-evdev
+)
+
+# ---------------------------------------------------------------- helpers
+TEST_MODE=0
+for arg in "$@"; do
+  case "$arg" in
+    --test) TEST_MODE=1 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $arg" >&2; exit 2 ;;
+  esac
+done
+
+LOG=/root/install.log
+exec > >(tee -a "$LOG") 2>&1
+
+log()  { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+die()  { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+trap 'rc=$?; echo "FAILED (code $rc) at line $LINENO: $BASH_COMMAND" >&2' ERR
+
+# Partition N of the disk: nvme0n1 -> nvme0n1p1, sda -> sda1
+part() { if [[ $DISK_DEV =~ [0-9]$ ]]; then echo "${DISK_DEV}p$1"; else echo "${DISK_DEV}$1"; fi; }
+
+chroot_run() { arch-chroot /mnt /bin/bash -euo pipefail -c "$1"; }
+
+# ---------------------------------------------------------------- checks
+log "Checks"
+[[ $EUID -eq 0 ]] || die "run as root"
+[[ -d /run/archiso ]] || die "this script only runs from the Arch live ISO"
+[[ -d /sys/firmware/efi/efivars ]] || die "not booted in UEFI mode"
+[[ -n $DISK ]] || die "DISK is not set. E.g.: DISK=/dev/nvme0n1 bash install.sh"
+DISK_DEV="$(readlink -f "$DISK")"
+[[ -b $DISK_DEV ]] || die "$DISK is not a block device"
+[[ $(lsblk -dno TYPE "$DISK_DEV") == disk ]] || die "$DISK_DEV is not a whole disk"
+
+# Never erase the live ISO's own USB stick
+live_src="$(findmnt -no SOURCE /run/archiso/bootmnt 2>/dev/null || true)"
+if [[ -n $live_src ]] && [[ "$(lsblk -no PKNAME "$live_src" 2>/dev/null)" == "$(basename "$DISK_DEV")" ]]; then
+  die "$DISK_DEV is the live ISO disk"
+fi
+
+if (( TEST_MODE )); then
+  virt="$(systemd-detect-virt --vm || true)"
+  [[ $virt != none && -n $virt ]] || die "--test is only allowed inside a VM"
+  echo "test mode (VM: $virt)"
+fi
+
+curl -fsS --max-time 15 -o /dev/null https://archlinux.org || die "no internet connection"
+timedatectl set-ntp true
+
+# ---------------------------------------------------------------- user input
+# Values passed through the environment are used as-is (still validated); the rest is asked.
+USER_RE='^[a-z_][a-z0-9_-]{0,31}$'
+HOST_RE='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
+
+if [[ -z $INSTALL_USER ]]; then
+  while :; do
+    read -rp "Username [$DEFAULT_USER]: " INSTALL_USER </dev/tty
+    INSTALL_USER=${INSTALL_USER:-$DEFAULT_USER}
+    [[ $INSTALL_USER =~ $USER_RE && $INSTALL_USER != root ]] && break
+    echo "invalid: lowercase letters, digits, '-' and '_', starting with a letter or '_' (max 32), not root."
+  done
+fi
+[[ $INSTALL_USER =~ $USER_RE && $INSTALL_USER != root ]] || die "invalid INSTALL_USER: $INSTALL_USER"
+
+if [[ -z $INSTALL_HOSTNAME ]]; then
+  while :; do
+    read -rp "Hostname [$DEFAULT_HOSTNAME]: " INSTALL_HOSTNAME </dev/tty
+    INSTALL_HOSTNAME=${INSTALL_HOSTNAME:-$DEFAULT_HOSTNAME}
+    [[ $INSTALL_HOSTNAME =~ $HOST_RE ]] && break
+    echo "invalid: lowercase letters, digits and '-', not starting/ending with '-' (max 63)."
+  done
+fi
+[[ $INSTALL_HOSTNAME =~ $HOST_RE ]] || die "invalid INSTALL_HOSTNAME: $INSTALL_HOSTNAME"
+
+if [[ -z $USER_PASSWORD ]]; then
+  while :; do
+    read -rsp "Password for $INSTALL_USER: " p1 </dev/tty; echo
+    read -rsp "Repeat the password: " p2 </dev/tty; echo
+    [[ -n $p1 && $p1 == "$p2" ]] && { USER_PASSWORD=$p1; break; }
+    echo "passwords empty or different, try again."
+  done
+  unset p1 p2
+fi
+
+EMAIL_RE='^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'
+if [[ -z ${GIT_NAME+x} ]]; then
+  read -rp "Git name, e.g. Jane Doe (Enter to skip): " GIT_NAME </dev/tty
+fi
+if [[ -z ${GIT_EMAIL+x} ]]; then
+  while :; do
+    read -rp "Git email (Enter to skip): " GIT_EMAIL </dev/tty
+    [[ -z $GIT_EMAIL || $GIT_EMAIL =~ $EMAIL_RE ]] && break
+    echo "invalid email."
+  done
+fi
+[[ -z $GIT_EMAIL || $GIT_EMAIL =~ $EMAIL_RE ]] || die "invalid GIT_EMAIL: $GIT_EMAIL"
+
+# ---------------------------------------------------------------- confirmation
+echo
+echo "Summary:"
+echo "  disk:      $DISK_DEV"
+echo "  user:      $INSTALL_USER (sudo via wheel; root locked)"
+echo "  hostname:  $INSTALL_HOSTNAME"
+echo "  git:       ${GIT_NAME:-(no name)} <${GIT_EMAIL:-no email}>"
+echo "  locale:    $LOCALE, keyboard $KEYMAP, timezone $TIMEZONE"
+echo
+lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MODEL "$DISK_DEV"
+if (( TEST_MODE )); then
+  echo "test mode: skipping confirmation"
+else
+  echo
+  echo "EVERYTHING on $DISK_DEV will be ERASED."
+  read -rp "Type ERASE to continue: " ans </dev/tty
+  [[ $ans == ERASE ]] || die "cancelled"
+fi
+
+# ---------------------------------------------------------------- mirrors and pacman
+log "Brazilian mirrors (reflector)"
+sed -i 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' /etc/pacman.conf
+if reflector --country Brazil --protocol https --age 48 --latest 10 --sort rate \
+      --save /etc/pacman.d/mirrorlist; then
+  # global fallback (CDN) in case the Brazilian mirrors go down
+  echo 'Server = https://geo.mirror.pkgbuild.com/$repo/os/$arch' >> /etc/pacman.d/mirrorlist
+else
+  echo "reflector failed; keeping the current mirrorlist"
+fi
+grep '^Server' /etc/pacman.d/mirrorlist
+pacman -Sy --noconfirm --needed archlinux-keyring
+
+# ---------------------------------------------------------------- disk
+log "Partitioning $DISK_DEV (GPT: ESP ${ESP_SIZE} + ext4 root)"
+umount -R /mnt 2>/dev/null || true
+swapoff -a || true
+wipefs -af "$DISK_DEV"
+sgdisk --zap-all "$DISK_DEV"
+sgdisk -n1:0:+"$ESP_SIZE" -t1:ef00 -c1:EFI \
+       -n2:0:0            -t2:8304 -c2:root "$DISK_DEV"
+partprobe "$DISK_DEV" || true
+udevadm settle
+
+ESP="$(part 1)"; ROOT="$(part 2)"
+for _ in {1..20}; do [[ -b $ESP && -b $ROOT ]] && break; sleep 0.5; done
+[[ -b $ESP && -b $ROOT ]] || die "partitions $ESP / $ROOT did not show up"
+# Leftovers from old systems (Windows NTFS/BitLocker) inside the new partitions
+wipefs -af "$ESP" "$ROOT"
+mkfs.fat -F32 -n EFI "$ESP"
+mkfs.ext4 -F -L root "$ROOT"
+
+mount -o noatime "$ROOT" /mnt
+mount --mkdir -o noatime,fmask=0077,dmask=0077 "$ESP" /mnt/boot
+
+# ---------------------------------------------------------------- initramfs pre-config
+# Written BEFORE pacstrap: the linux package hook builds the initramfs only once,
+# already with the keymap, amdgpu and no fallback image.
+log "Pre-configuring initramfs"
+mkdir -p /mnt/etc/mkinitcpio.conf.d /mnt/etc/mkinitcpio.d
+echo "KEYMAP=$KEYMAP" > /mnt/etc/vconsole.conf
+# Make sure amdgpu is in the initramfs (early KMS) even if autodetect misses it
+echo 'MODULES=(amdgpu)' > /mnt/etc/mkinitcpio.conf.d/amdgpu.conf
+# Default image only; recovery uses nomodeset (see boot entries)
+cat > /mnt/etc/mkinitcpio.d/linux.preset <<'EOF'
+ALL_kver="/boot/vmlinuz-linux"
+PRESETS=('default')
+default_image="/boot/initramfs-linux.img"
+EOF
+
+# ---------------------------------------------------------------- pacstrap
+log "Installing packages"
+pkgs=("${PACKAGES[@]}")
+[[ -n $SSH_PUBKEY ]] && pkgs+=(openssh)
+pacstrap -K /mnt "${pkgs[@]}"
+[[ -f /mnt/boot/initramfs-linux.img ]] || chroot_run "mkinitcpio -P"
+
+genfstab -U /mnt >> /mnt/etc/fstab
+cat /mnt/etc/fstab
+
+# ---------------------------------------------------------------- system
+log "Configuring the system"
+sed -i -e 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' -e 's/^#Color/Color/' /mnt/etc/pacman.conf
+
+ln -sf "/usr/share/zoneinfo/$TIMEZONE" /mnt/etc/localtime
+chroot_run "hwclock --systohc"
+
+sed -i -e "s/^#\($LOCALE UTF-8\)/\1/" -e 's/^#\(en_US.UTF-8 UTF-8\)/\1/' /mnt/etc/locale.gen
+chroot_run "locale-gen"
+echo "LANG=$LOCALE" > /mnt/etc/locale.conf
+
+echo "$INSTALL_HOSTNAME" > /mnt/etc/hostname
+cat > /mnt/etc/hosts <<EOF
+127.0.0.1 localhost
+::1       localhost
+127.0.1.1 $INSTALL_HOSTNAME.localdomain $INSTALL_HOSTNAME
+EOF
+
+# Keyboard layout for X11/XWayland and anything that reads it from localed
+mkdir -p /mnt/etc/X11/xorg.conf.d
+cat > /mnt/etc/X11/xorg.conf.d/00-keyboard.conf <<EOF
+Section "InputClass"
+        Identifier "system-keyboard"
+        MatchIsKeyboard "on"
+        Option "XkbLayout" "$XKB_LAYOUT"
+EndSection
+EOF
+
+# A hardware watchdog is useless on a desktop: fewer interrupts, faster shutdown
+mkdir -p /mnt/etc/modprobe.d
+echo 'blacklist sp5100_tco' > /mnt/etc/modprobe.d/blacklist-watchdog.conf
+
+# ---------------------------------------------------------------- security
+log "Firewall, sysctl and hardening"
+# Firewall: drop all unsolicited inbound traffic (based on Arch's default nftables.conf)
+ssh_rule=""
+[[ -n $SSH_PUBKEY ]] && ssh_rule='    tcp dport ssh accept comment "allow sshd"'
+cat > /mnt/etc/nftables.conf <<EOF
+#!/usr/bin/nft -f
+# Inbound: only connections started by this machine, loopback, ICMP and DHCPv6.
+# To open a port: add "tcp dport <port> accept" to the input chain.
+destroy table inet filter
+table inet filter {
+  chain input {
+    type filter hook input priority filter
+    policy drop
+
+    ct state invalid drop comment "early drop of invalid connections"
+    ct state {established, related} accept comment "allow tracked connections"
+    iif lo accept comment "allow from loopback"
+    meta l4proto { icmp, icmpv6 } accept comment "allow icmp"
+    udp sport dhcpv6-server udp dport dhcpv6-client accept comment "allow dhcpv6"
+$ssh_rule
+    pkttype host limit rate 5/second counter reject with icmpx type admin-prohibited
+    counter
+  }
+  chain forward {
+    type filter hook forward priority filter
+    policy drop
+  }
+}
+EOF
+chroot_run "nft -c -f /etc/nftables.conf"   # syntax check
+
+# sysctl: hide kernel pointers, block replacing the running kernel, ignore redirects
+cat > /mnt/etc/sysctl.d/90-hardening.conf <<'EOF'
+kernel.kptr_restrict = 2
+kernel.kexec_load_disabled = 1
+net.ipv4.conf.all.accept_redirects = 0
+net.ipv4.conf.default.accept_redirects = 0
+net.ipv6.conf.all.accept_redirects = 0
+net.ipv6.conf.default.accept_redirects = 0
+net.ipv4.conf.all.send_redirects = 0
+net.ipv4.conf.default.send_redirects = 0
+EOF
+
+# ksu (Kerberos su, comes with krb5 as a curl dependency) is never used: drop setuid,
+# now and on every upgrade
+mkdir -p /mnt/etc/pacman.d/hooks
+cat > /mnt/etc/pacman.d/hooks/ksu-nosuid.hook <<'EOF'
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Path
+Target = usr/bin/ksu
+
+[Action]
+Description = Removing setuid from ksu (unused)...
+When = PostTransaction
+Exec = /usr/bin/chmod u-s /usr/bin/ksu
+EOF
+[[ -e /mnt/usr/bin/ksu ]] && chmod u-s /mnt/usr/bin/ksu
+
+# ---------------------------------------------------------------- boot
+log "systemd-boot"
+chroot_run "bootctl install"
+ROOT_UUID="$(blkid -s UUID -o value "$ROOT")"
+BASE_CMDLINE="root=UUID=$ROOT_UUID rw zswap.enabled=0"
+(( TEST_MODE )) && BASE_CMDLINE+=" console=tty0 console=ttyS0,115200"
+CMDLINE="$BASE_CMDLINE amd_pstate=active nowatchdog quiet loglevel=3"
+
+cat > /mnt/boot/loader/loader.conf <<EOF
+default arch.conf
+timeout 3
+console-mode max
+editor no
+EOF
+# microcode is already embedded in the initramfs (mkinitcpio "microcode" hook)
+cat > /mnt/boot/loader/entries/arch.conf <<EOF
+title   Arch Linux
+linux   /vmlinuz-linux
+initrd  /initramfs-linux.img
+options $CMDLINE
+EOF
+# Recovery: no video driver (nomodeset) -> always gives a tty, even if amdgpu hangs
+cat > /mnt/boot/loader/entries/arch-recovery.conf <<EOF
+title   Arch Linux (recovery: nomodeset)
+linux   /vmlinuz-linux
+initrd  /initramfs-linux.img
+options $BASE_CMDLINE nomodeset
+EOF
+
+# ---------------------------------------------------------------- zram and sysctl
+log "zram"
+cat > /mnt/etc/systemd/zram-generator.conf <<'EOF'
+[zram0]
+zram-size = ram / 2
+compression-algorithm = zstd
+EOF
+# ArchWiki-recommended tuning for swap on zram
+cat > /mnt/etc/sysctl.d/99-zram.conf <<'EOF'
+vm.swappiness = 180
+vm.watermark_boost_factor = 0
+vm.watermark_scale_factor = 125
+vm.page-cluster = 0
+EOF
+
+# ---------------------------------------------------------------- user
+log "User $INSTALL_USER"
+chroot_run "useradd -m -G wheel -s /usr/bin/fish $INSTALL_USER"
+printf '%s:%s\n' "$INSTALL_USER" "$USER_PASSWORD" | arch-chroot /mnt chpasswd
+echo '%wheel ALL=(ALL:ALL) ALL' > /mnt/etc/sudoers.d/10-wheel
+chmod 0440 /mnt/etc/sudoers.d/10-wheel
+chroot_run "visudo -cf /etc/sudoers.d/10-wheel"
+chroot_run "passwd -l root"   # root locked; administration via sudo
+# With root locked, sulogin would refuse the emergency shell (boot stuck with no shell).
+# Unencrypted disk: physical access is already full access, so allowing it costs no security.
+for unit in emergency rescue; do
+  mkdir -p "/mnt/etc/systemd/system/$unit.service.d"
+  printf '[Service]\nEnvironment=SYSTEMD_SULOGIN_FORCE=1\n' \
+    > "/mnt/etc/systemd/system/$unit.service.d/sulogin-force.conf"
+done
+
+HOME_DIR="/mnt/home/$INSTALL_USER"
+
+# Logging in on tty1 starts niri (no display manager).
+# fish is the login shell; the bash block below is a fallback if the shell is ever switched back.
+mkdir -p "$HOME_DIR/.config/fish"
+cat > "$HOME_DIR/.config/fish/config.fish" <<'EOF'
+# Start niri when logging in on tty1
+if status is-login; and status is-interactive; and test -z "$WAYLAND_DISPLAY"; and test (tty) = /dev/tty1
+    exec niri-session -l
+end
+
+if status is-interactive
+    set -g fish_greeting                     # no welcome banner
+
+    mise activate fish | source              # runtimes from mise.toml / ~/.config/mise/config.toml
+    zoxide init fish | source                # z <dir>: jump to frequent dirs; zi: interactive
+    fzf --fish | source                      # Ctrl+R history, Ctrl+T files, Alt+C cd
+
+    alias ls 'eza --group-directories-first'
+    alias ll 'eza -l --git --group-directories-first'
+    alias la 'eza -la --git --group-directories-first'
+    alias tree 'eza --tree'
+    alias cat 'bat --paging=never --style=plain'
+    set -gx MANPAGER "sh -c 'col -bx | bat -l man -p'"
+    set -gx MANROFFOPT -c
+end
+EOF
+
+cat >> "$HOME_DIR/.bash_profile" <<'EOF'
+
+# Start niri when logging in on tty1
+if [[ $- == *i* && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 ]]; then
+  exec niri-session -l
+fi
+EOF
+
+# niri config: the package default, with foot instead of alacritty,
+# no waybar (not installed) and the configured keyboard layout
+mkdir -p "$HOME_DIR/.config/niri"
+sed -e 's/"alacritty"/"foot"/g' -e 's/Terminal: alacritty/Terminal: foot/' \
+    -e 's|^spawn-at-startup "waybar"|// spawn-at-startup "waybar"|' \
+    /mnt/usr/share/doc/niri/default-config.kdl > "$HOME_DIR/.config/niri/config.kdl"
+sed -i "0,/xkb {/s//xkb {\n            layout \"$XKB_LAYOUT\"/" "$HOME_DIR/.config/niri/config.kdl"
+sed -i 's|{ spawn "swaylock"; }|{ spawn "swaylock" "-f" "-c" "000000"; }|' "$HOME_DIR/.config/niri/config.kdl"
+cat >> "$HOME_DIR/.config/niri/config.kdl" <<'EOF'
+
+// ---- Screen lock ----
+// 10 min idle: lock; 15 min: turn monitors off; before suspend: lock.
+// Super+Alt+L locks immediately.
+spawn-at-startup "swayidle" "-w" "timeout" "600" "swaylock -f -c 000000" "timeout" "900" "niri msg action power-off-monitors" "before-sleep" "swaylock -f -c 000000"
+
+// ---- 144 Hz monitor + VRR (FreeSync) ----
+// The output name is only known on the real PC. Run `niri msg outputs`,
+// replace "DP-1" with the name shown and uncomment:
+// output "DP-1" {
+//     mode "2560x1440@143.998"
+//     variable-refresh-rate on-demand=true
+// }
+EOF
+
+if [[ -n $SSH_PUBKEY ]]; then
+  mkdir -p /mnt/etc/ssh/sshd_config.d
+  cat > /mnt/etc/ssh/sshd_config.d/10-hardening.conf <<'EOF'
+# Public key only, never root
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin no
+EOF
+  install -d -m 700 "$HOME_DIR/.ssh"
+  echo "$SSH_PUBKEY" > "$HOME_DIR/.ssh/authorized_keys"
+  chmod 600 "$HOME_DIR/.ssh/authorized_keys"
+fi
+# git: identity (if given) + sane defaults. Values go through env, never through the shell string.
+arch-chroot /mnt env GC="/home/$INSTALL_USER/.gitconfig" GN="${GIT_NAME:-}" GE="${GIT_EMAIL:-}" \
+  bash -euo pipefail -c '
+    [[ -n $GN ]] && git config --file "$GC" user.name "$GN"
+    [[ -n $GE ]] && git config --file "$GC" user.email "$GE"
+    git config --file "$GC" init.defaultBranch main
+    git config --file "$GC" pull.rebase false
+    true'
+chroot_run "chown -R $INSTALL_USER:$INSTALL_USER /home/$INSTALL_USER"
+
+# ---------------------------------------------------------------- push-to-talk
+# Discord's own PTT only sees keys while an X11 window is focused. Instead, only Discord's
+# microphone stream is muted in PipeWire, and unmuted while the mouse's first side button
+# (BTN_SIDE) is held. Other apps (Meet, Zoom, ...) keep a normal mic. Discord: "Voice Activity".
+log "Push-to-talk"
+cat > /mnt/usr/local/bin/ptt-daemon <<'EOF'
+#!/usr/bin/env python3
+"""Push-to-talk for selected apps only (user service).
+
+Watches PipeWire (pw-dump --monitor) for microphone streams of PTT_APPS (default: Discord)
+and keeps them muted, unmuting them only while PTT_KEY (default BTN_SIDE = first mouse side
+button) is held on any mouse. The mouse is read through evdev, below the compositor, so it
+works whatever window is focused. Other apps' microphones are never touched.
+`ptt-toggle` pauses/resumes it through $XDG_RUNTIME_DIR/ptt-off.
+"""
+import json
+import os
+import selectors
+import subprocess
+import sys
+import time
+
+from evdev import ecodes
+from evdev.device import InputDevice
+from evdev.util import list_devices
+
+KEY_NAME = os.environ.get("PTT_KEY", "BTN_SIDE")
+KEY = ecodes.ecodes.get(KEY_NAME)
+if KEY is None:
+    sys.exit(f"unknown PTT_KEY: {KEY_NAME}")
+APPS = [a.strip().lower() for a in os.environ.get("PTT_APPS", "discord,vesktop").split(",") if a.strip()]
+OFF_FLAG = os.path.join(os.environ["XDG_RUNTIME_DIR"], "ptt-off")
+TICK_S = 1.0
+
+
+def log(msg):
+    print(msg, flush=True)
+
+
+def is_ptt_stream(props):
+    if props.get("media.class") != "Stream/Input/Audio":
+        return False
+    names = " ".join(str(props.get(k, "")) for k in
+                     ("application.name", "application.process.binary", "node.name")).lower()
+    return any(a in names for a in APPS)
+
+
+def set_mute(node_ids, muted):
+    for nid in node_ids:
+        subprocess.run(["wpctl", "set-mute", str(nid), "1" if muted else "0"],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3)
+
+
+class PipeWireWatch:
+    """Incrementally parses `pw-dump --monitor` (a stream of JSON arrays)."""
+
+    def __init__(self):
+        self.proc = subprocess.Popen(["pw-dump", "--monitor", "--no-colors"],
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        os.set_blocking(self.proc.stdout.fileno(), False)
+        self.buf, self.dec = "", json.JSONDecoder()
+
+    def fileno(self):
+        return self.proc.stdout.fileno()
+
+    def read(self):
+        """Returns (added_ids, removed_ids) of PTT streams; raises EOFError if pw-dump died."""
+        chunk = self.proc.stdout.read()
+        if not chunk:
+            if self.proc.poll() is not None:
+                raise EOFError
+            return set(), set()
+        self.buf += chunk.decode(errors="replace")
+        added, removed = set(), set()
+        while True:
+            self.buf = self.buf.lstrip()
+            try:
+                objs, end = self.dec.raw_decode(self.buf)
+            except json.JSONDecodeError:
+                break
+            self.buf = self.buf[end:]
+            for o in objs if isinstance(objs, list) else []:
+                if o.get("type") == "PipeWire:Interface:Node":
+                    props = (o.get("info") or {}).get("props") or {}
+                    if is_ptt_stream(props):
+                        added.add(o["id"])
+                elif o.get("info") is None and "id" in o:   # object removed
+                    removed.add(o["id"])
+        return added, removed
+
+
+def main():
+    sel = selectors.DefaultSelector()
+    devices, held, streams = {}, set(), set()
+    pw, pw_retry = None, 0.0
+    paused = os.path.exists(OFF_FLAG)
+    log(f"push-to-talk on {KEY_NAME} for apps matching {APPS}")
+    while True:
+        # hotplug: watch every readable mouse that has the PTT key
+        for path in list_devices():
+            if path in devices:
+                continue
+            try:
+                dev = InputDevice(path)
+            except OSError:
+                continue
+            if KEY in dev.capabilities().get(ecodes.EV_KEY, []):
+                sel.register(dev, selectors.EVENT_READ, "input")
+                devices[path] = dev
+                log(f"watching {dev.name} ({path})")
+            else:
+                dev.close()
+
+        # (re)start the PipeWire watcher (session start, pipewire restart)
+        if pw is None and time.monotonic() >= pw_retry:
+            try:
+                pw = PipeWireWatch()
+                sel.register(pw, selectors.EVENT_READ, "pw")
+            except OSError:
+                pw_retry = time.monotonic() + 5
+
+        # pause/resume from ptt-toggle
+        now_paused = os.path.exists(OFF_FLAG)
+        if now_paused != paused:
+            paused = now_paused
+            set_mute(streams, not paused and not held)
+            log("paused" if paused else "resumed")
+
+        for key, _ in sel.select(timeout=TICK_S):
+            if key.data == "pw":
+                try:
+                    added, removed = pw.read()
+                except EOFError:
+                    sel.unregister(pw)
+                    pw, pw_retry = None, time.monotonic() + 2
+                    streams.clear()
+                    continue
+                new = added - streams
+                streams |= added
+                streams -= removed
+                if new:
+                    log(f"ptt streams: {sorted(streams)}")
+                    if not paused and not held:
+                        set_mute(new, True)
+                continue
+            dev = key.fileobj
+            try:
+                events = list(dev.read())
+            except OSError:  # unplugged
+                sel.unregister(dev)
+                devices.pop(dev.path, None)
+                held.discard(dev.path)
+                log(f"lost {dev.path}")
+                continue
+            for ev in events:
+                if ev.type != ecodes.EV_KEY or ev.code != KEY or ev.value == 2:
+                    continue
+                was_held = bool(held)
+                (held.add if ev.value else held.discard)(dev.path)
+                if bool(held) != was_held and not paused:
+                    set_mute(streams, not held)
+
+
+if __name__ == "__main__":
+    main()
+EOF
+cat > /mnt/usr/local/bin/ptt-toggle <<'EOF'
+#!/bin/sh
+# Pause/resume push-to-talk. Paused: Discord's mic always on. Resumed: muted until the button is held.
+flag="${XDG_RUNTIME_DIR:?}/ptt-off"
+if [ -e "$flag" ]; then
+    rm -f "$flag"
+    echo "push-to-talk ON (Discord mic muted until the button is held)"
+else
+    : > "$flag"
+    echo "push-to-talk PAUSED (Discord mic always on)"
+fi
+EOF
+chmod 755 /mnt/usr/local/bin/ptt-daemon /mnt/usr/local/bin/ptt-toggle
+
+mkdir -p /mnt/etc/systemd/user
+cat > /mnt/etc/systemd/user/ptt.service <<'EOF'
+[Unit]
+Description=Push-to-talk for Discord: its mic is unmuted only while the mouse side button is held
+After=pipewire.socket
+
+[Service]
+# First mouse side button. Other buttons: BTN_EXTRA, BTN_FORWARD, BTN_BACK, BTN_MIDDLE...
+# Find yours with: sudo python -m evdev.evtest
+Environment=PTT_KEY=BTN_SIDE
+# Apps whose mic goes through push-to-talk (matched in the app/binary name, comma-separated)
+Environment=PTT_APPS=discord,vesktop
+ExecStart=/usr/bin/python3 /usr/local/bin/ptt-daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target
+EOF
+
+# Let the user logged in at the seat read MICE only (never keyboards), so ptt runs unprivileged
+mkdir -p /mnt/etc/udev/rules.d
+cat > /mnt/etc/udev/rules.d/70-ptt-mouse-uaccess.rules <<'EOF'
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", ENV{ID_INPUT_KEYBOARD}!="1", TAG+="uaccess"
+EOF
+
+# niri: swallow the side button (no browser "Back" while talking) + toggle bind
+sed -i '0,/^binds {/s//binds {\n    \/\/ Push-to-talk: the side button is read by ptt.service; this keeps apps from seeing it as "Back".\n    MouseBack { spawn "true"; }\n    Mod+Shift+M hotkey-overlay-title="Pause\/resume push-to-talk" { spawn "ptt-toggle"; }\n/' \
+  "$HOME_DIR/.config/niri/config.kdl"
+chroot_run "chown $INSTALL_USER:$INSTALL_USER /home/$INSTALL_USER/.config/niri/config.kdl"
+
+# ---------------------------------------------------------------- services
+log "Services"
+# systemd-boot-update: updates the bootloader on the ESP when systemd is upgraded
+services=(NetworkManager fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer nftables)
+[[ -n $SSH_PUBKEY ]] && services+=(sshd)
+chroot_run "systemctl enable ${services[*]}"
+# GNOME file indexer (comes with nautilus from the gnome portal): never run it
+chroot_run "systemctl --global mask localsearch-3.service localsearch-control-3.service localsearch-writeback-3.service"
+chroot_run "systemctl --global enable ptt.service"
+
+# ---------------------------------------------------------------- finish
+log "Validating niri config"
+chroot_run "sudo -u $INSTALL_USER niri validate -c /home/$INSTALL_USER/.config/niri/config.kdl"
+
+# The pacstrap cache is just copies of the packages that were just installed
+log "Cleaning the pacman cache"
+find /mnt/var/cache/pacman/pkg -mindepth 1 -delete
+
+log "Installation complete. Remove the USB stick and reboot."
+install -m 600 "$LOG" /mnt/var/log/arch-install.log
+sync
+umount -R /mnt
