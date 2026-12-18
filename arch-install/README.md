@@ -48,6 +48,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Audio | pipewire, pipewire-pulse, pipewire-alsa, wireplumber, rtkit (realtime priority); push-to-talk for Discord on the mouse side button (`ptt.service`) |
 | Apps | foot, fuzzel, nano (default `EDITOR`, also for `visudo`/`sudoedit`), less, man-db + man-pages, DejaVu font |
 | Development | `git` (identity from the prompts, `init.defaultBranch=main`), `base-devel` (gcc, make, fakeroot… for `makepkg`/AUR), `paru` (AUR helper: `paru -S <pkg>`, `paru` alone updates everything) |
+| Claude Code | official native installer (`~/.local/bin/claude`, self-updating); config in `~/.ai/claude` (`CLAUDE_CONFIG_DIR`, set for fish, bash and the niri session) with `model: opus`, dark theme, fullscreen TUI. Log in on the first `claude` run |
 | Shell | `fish` (login shell, own prompt with git branch), `fzf`, `zoxide`, `eza`, `bat` |
 | Runtimes | `mise`, activated in fish (no runtime preinstalled) |
 | Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `systemd-boot-update`, `reflector.timer` (refreshes the Brazilian mirrorlist weekly, `/etc/xdg/reflector/reflector.conf`) |

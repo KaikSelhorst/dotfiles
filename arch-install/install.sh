@@ -967,6 +967,42 @@ install_aur_apps() {
   rm -f /mnt/etc/sudoers.d/99-install-aur
 }
 
+# Claude Code from the official native installer (self-updating, ~/.local/bin/claude).
+# Its config lives in ~/.ai/claude (CLAUDE_CONFIG_DIR) instead of ~/.claude. Login is done on
+# the first `claude` run. Not fatal, like the AUR step.
+install_claude_code() {
+  log "Claude Code (config in ~/.ai/claude)"
+  local cfg_rel=.ai/claude
+  mkdir -p "$HOME_DIR/$cfg_rel" "$HOME_DIR/.config/fish/conf.d" "$HOME_DIR/.config/environment.d"
+  cat > "$HOME_DIR/$cfg_rel/settings.json" <<'EOF'
+{
+  "model": "opus",
+  "theme": "dark",
+  "tui": "fullscreen"
+}
+EOF
+  # Every place claude can be started from must see the same config dir: fish (terminals, tty,
+  # ssh), the niri session (apps spawned by the compositor) and the bash fallback.
+  cat > "$HOME_DIR/.config/fish/conf.d/claude.fish" <<EOF
+set -gx CLAUDE_CONFIG_DIR \$HOME/$cfg_rel
+fish_add_path -g \$HOME/.local/bin
+EOF
+  printf 'CLAUDE_CONFIG_DIR=${HOME}/%s\nPATH=${HOME}/.local/bin:${PATH}\n' "$cfg_rel" \
+    > "$HOME_DIR/.config/environment.d/50-claude.conf"
+  printf '\nexport CLAUDE_CONFIG_DIR="$HOME/%s"\nexport PATH="$HOME/.local/bin:$PATH"\n' "$cfg_rel" \
+    >> "$HOME_DIR/.bashrc"
+  chown_home
+
+  if ! arch-chroot /mnt sudo -u "$INSTALL_USER" -H \
+      env CLAUDE_CONFIG_DIR="/home/$INSTALL_USER/$cfg_rel" bash -euo pipefail -c '
+        curl -fsSL https://claude.ai/install.sh | bash
+        # the bootstrap script always downloads into ~/.claude/downloads; drop the empty leftover
+        rmdir ~/.claude/downloads ~/.claude 2>/dev/null || true
+        test -x ~/.local/bin/claude && ~/.local/bin/claude --version'; then
+    echo "WARNING: Claude Code install failed; after the first login run: curl -fsSL https://claude.ai/install.sh | bash"
+  fi
+}
+
 enable_services() {
   log "Services"
   # systemd-boot-update: updates the bootloader on the ESP when systemd is upgraded
@@ -1026,6 +1062,7 @@ main() {
   setup_push_to_talk
   chown_home
   install_aur_apps
+  install_claude_code
 
   enable_services
   finish

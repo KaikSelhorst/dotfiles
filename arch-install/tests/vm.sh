@@ -219,6 +219,9 @@ check_shell_dev() {
   check "eza, bat, fzf, zoxide installed" on_vm 'pacman -Q fish fzf zoxide eza bat'
   check "EDITOR=nano in the login env, git uses it" on_vm 'test "$EDITOR" = nano && test "$VISUAL" = nano && test "$(git var GIT_EDITOR)" = nano'
   check "sudo default editor is nano (visudo/sudoedit)" on_vm 'S sudo -l | grep -q "editor=/usr/bin/nano"'
+  check "claude code installed, runs from fish" on_vm 'test -x ~/.local/bin/claude && fish -c "claude --version"'
+  check "claude config dir is ~/.ai/claude (fish + niri session)" on_vm 'test "$(fish -c "echo \$CLAUDE_CONFIG_DIR")" = "$HOME/.ai/claude" && systemctl --user show-environment | grep -qx "CLAUDE_CONFIG_DIR=$HOME/.ai/claude"'
+  check "claude settings in ~/.ai/claude, nothing in ~/.claude" on_vm 'python3 -c "import json,os;assert json.load(open(os.path.expanduser(\"~/.ai/claude/settings.json\")))[\"model\"]==\"opus\"" && test -O ~/.ai/claude/settings.json && test ! -e ~/.claude && test ! -e ~/.claude.json'
   check "man + less work (MANPAGER via bat)" on_vm 'pacman -Q less man-db man-pages && man -w ls && echo x | less -F >/dev/null'
 }
 
