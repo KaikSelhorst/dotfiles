@@ -728,6 +728,12 @@ EOF
   local discord_cfg="$HOME_DIR/.var/app/com.discordapp.Discord/config/discord"
   mkdir -p "$discord_cfg"
   echo '{ "SKIP_HOST_UPDATE": true }' > "$discord_cfg/settings.json"
+  # Native Wayland client instead of XWayland: screen sharing goes through the portal (PipeWire)
+  # and sees every window, scaling is sharp. Push-to-talk is unaffected (ptt.service works in
+  # PipeWire, not on keys). The Flatpak's launcher reads its flags from this file; it ignores
+  # ELECTRON_OZONE_PLATFORM_HINT. Delete the file to go back to XWayland.
+  printf '%s\n' --ozone-platform=wayland --enable-features=WaylandWindowDecorations \
+    > "$(dirname "$discord_cfg")/discord-flags.conf"
 
   # waybar: niri workspaces | clock | push-to-talk state, volume, network, cpu, ram, tray.
   # Text-only labels (no icon font needed). Clicking "PTT" pauses/resumes push-to-talk.
@@ -1225,6 +1231,8 @@ install_flatpaks() {
     echo "         flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
     echo "         flatpak install flathub com.discordapp.Discord"
   fi
+  # Discord gets the Wayland socket (its native Wayland flags: see configure_desktop)
+  chroot_run "flatpak override --system --socket=wayland com.discordapp.Discord"
 }
 
 # snapper, configured last so the install itself leaves no snapshots behind; one baseline each.

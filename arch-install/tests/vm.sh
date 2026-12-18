@@ -312,6 +312,10 @@ check_flatpak() {
   on_vm 'export $(systemctl --user show-environment | grep -E "^(WAYLAND_DISPLAY|DISPLAY|XDG_DATA_DIRS|DBUS_SESSION_BUS_ADDRESS)=" | xargs); setsid -f flatpak run com.discordapp.Discord >/tmp/discord.log 2>&1' || true
   sleep 25
   check "Discord flatpak starts and stays up (sandboxed)" on_vm 'flatpak ps --columns=application | grep -qx com.discordapp.Discord'
+  # Native Wayland Discord cannot be proven here: Chromium on Wayland waits for a wl_output
+  # before it gets ready, and niri has no output in this VM (no 3D GPU). Only the config is checked.
+  check "Discord set up as a native Wayland client (flags + wayland socket)" on_vm 'grep -qx -- "--ozone-platform=wayland" ~/.var/app/com.discordapp.Discord/config/discord-flags.conf && flatpak override --system --show com.discordapp.Discord | grep -q "sockets=.*wayland"'
+  log "SKIP  Discord native Wayland window: not verifiable in this VM (niri has no output)"
   on_vm 'flatpak kill com.discordapp.Discord' || true
   check "flatpak-update.timer enabled, service runs clean" on_vm 'systemctl is-enabled -q flatpak-update.timer && S timeout 600 systemctl start flatpak-update.service && test "$(systemctl show -P Result flatpak-update.service)" = success'
 }

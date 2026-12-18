@@ -54,7 +54,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Runtimes | `mise`, activated in fish (no runtime preinstalled) |
 | Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `grub-update` after every `grub` upgrade (pacman hook), `reflector.timer` (refreshes the Brazilian mirrorlist weekly, `/etc/xdg/reflector/reflector.conf`) |
 | Network | NetworkManager (`nmtui` for Wi-Fi); DNS through systemd-resolved, encrypted (see Security) |
-| Flatpak | Flathub (system-wide). **Discord** comes from there (official, verified publisher), sandboxed away from the rest of the home; `flatpak-update.timer` updates apps and runtimes daily. Other apps: `flatpak install flathub <id>` |
+| Flatpak | Flathub (system-wide). **Discord** comes from there (official, verified publisher), sandboxed away from the rest of the home, as a native Wayland client (screen sharing through the portal sees every window; flags in `~/.var/app/com.discordapp.Discord/config/discord-flags.conf`, delete it to go back to XWayland); `flatpak-update.timer` updates apps and runtimes daily. Other apps: `flatpak install flathub <id>` |
 | Updates | waybar shows `upd N` (pending pacman + AUR + Flatpak updates) and, in red, `sec N` (packages whose update fixes a known CVE, from `arch-audit`); hidden when up to date, refreshed hourly. Click it to run `sys-upgrade` (`paru -Syu` + `flatpak update`) in foot |
 | Locale | America/Porto_Velho, en_US.UTF-8, `us` keyboard (console, niri and XWayland) |
 
