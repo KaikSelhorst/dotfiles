@@ -4,10 +4,14 @@
 
 ```bash
 iwctl / or an ethernet cable   # internet is required
-curl -O <install.sh-url>
+curl -fsSLO <raw URL of install.sh>   # -f: an HTTP error never gets saved as the script
+bash install.sh --help         # usage and variables
 lsblk                          # confirm the disk (e.g. /dev/nvme0n1)
 DISK=/dev/nvme0n1 bash install.sh
 ```
+
+The whole script is wrapped in functions and only `main` (last line) runs anything, so a
+truncated download fails with a syntax error instead of running half an install.
 
 The script asks, up front and before touching the disk:
 
@@ -20,7 +24,7 @@ After that it runs unattended. Any of these can be preset through the environmen
 (`INSTALL_USER`, `INSTALL_HOSTNAME`, `USER_PASSWORD`, `GIT_NAME`, `GIT_EMAIL`) to skip the question.
 Log: `/root/install.log` on the live system and `/var/log/arch-install.log` on the installed one.
 
-After rebooting: log in on tty1 → niri starts by itself (`~/.bash_profile` → `niri-session`).
+After rebooting: log in on tty1 → niri starts by itself (`~/.config/fish/config.fish` → `niri-session`).
 
 Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 `Mod+Shift+/` shortcut list, `Mod+Shift+E` quit.
@@ -181,6 +185,16 @@ echo 'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="<device name>", TAG+="
 sudo udevadm control --reload && sudo udevadm trigger --subsystem-match=input
 systemctl --user restart ptt
 ```
+
+## How install.sh is organized
+
+Configuration (packages, locale, mirrors) at the top, then helpers, then one function per step
+in install order (`preflight_checks`, `ask_settings`, `confirm_erase`, `partition_disk`,
+`install_packages`, `configure_system`, `configure_security`, `configure_boot`,
+`configure_memory`, `create_user`, `configure_shell`, `configure_desktop`, `setup_push_to_talk`,
+`install_aur_apps`, `enable_services`, `finish`); `main` lists them. Edits to upstream default
+files (niri config, pacman.conf, locale.gen) go through `patch_file`/`require`, which abort if
+an upstream change makes an edit stop applying, instead of silently skipping it.
 
 ## Tests (VM)
 
