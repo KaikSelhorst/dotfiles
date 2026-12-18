@@ -440,6 +440,27 @@ Exec = /usr/bin/chmod u-s /usr/bin/ksu
 EOF
   if [[ -e /mnt/usr/bin/ksu ]]; then chmod u-s /mnt/usr/bin/ksu; fi
 
+  # Core dumps hold the crashed process' memory (passwords, tokens, keys): never write them to
+  # disk. The crash itself is still logged in the journal.
+  mkdir -p /mnt/etc/systemd/coredump.conf.d
+  printf '[Coredump]\nStorage=none\nProcessSizeMax=0\n' > /mnt/etc/systemd/coredump.conf.d/50-no-storage.conf
+
+  # DNS over TLS, strict: every lookup goes encrypted to Quad9 (malware blocking, no logging)
+  # or Cloudflare; no plaintext fallback. NetworkManager neither writes resolv.conf (dns=none)
+  # nor hands the router's/ISP's DNS to resolved (systemd-resolved=false), so only these
+  # servers are used. resolv.conf -> stub: see enable_services.
+  # On a network that blocks port 853, DNS fails: set DNSOverTLS=opportunistic there.
+  mkdir -p /mnt/etc/systemd/resolved.conf.d /mnt/etc/NetworkManager/conf.d
+  cat > /mnt/etc/systemd/resolved.conf.d/50-dns-over-tls.conf <<'EOF'
+[Resolve]
+DNS=9.9.9.9#dns.quad9.net 149.112.112.112#dns.quad9.net 2620:fe::fe#dns.quad9.net 2620:fe::9#dns.quad9.net
+DNS=1.1.1.1#cloudflare-dns.com 1.0.0.1#cloudflare-dns.com 2606:4700:4700::1111#cloudflare-dns.com
+DNSOverTLS=yes
+Domains=~.
+LLMNR=no
+MulticastDNS=no
+EOF
+  printf '[main]\ndns=none\nsystemd-resolved=false\n' > /mnt/etc/NetworkManager/conf.d/50-dns-resolved.conf
 }
 
 configure_boot() {
@@ -1056,12 +1077,14 @@ enable_services() {
   log "Services"
   # systemd-boot-update: updates the bootloader on the ESP when systemd is upgraded
   local services=(NetworkManager fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer nftables
-            systemd-oomd reflector.timer)
+            systemd-oomd reflector.timer systemd-resolved)
   if [[ -n $SSH_PUBKEY ]]; then services+=(sshd); fi
   chroot_run "systemctl enable ${services[*]}"
   # GNOME file indexer (comes with nautilus from the gnome portal): never run it
   chroot_run "systemctl --global mask localsearch-3.service localsearch-control-3.service localsearch-writeback-3.service"
   chroot_run "systemctl --global enable ptt.service"
+  # Last step that touches /etc/resolv.conf: earlier steps need the live ISO's DNS in the chroot
+  ln -sf ../run/systemd/resolve/stub-resolv.conf /mnt/etc/resolv.conf
 }
 
 finish() {

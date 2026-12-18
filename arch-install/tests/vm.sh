@@ -355,14 +355,20 @@ check_security() {
   check "localsearch masked" on_vm 'test "$(systemctl --user is-enabled localsearch-3.service)" = masked'
   check "localsearch not running" on_vm '! pgrep -x localsearch-3'
   check "gtk portal present (gnome dependency)" on_vm 'pacman -Q xdg-desktop-portal-gtk'
+  check "crash is logged but its core is not stored" on_vm 'ulimit -c unlimited; bash -c "kill -SEGV \$\$"; sleep 4; coredumpctl -q --no-pager info --since=-1min | grep -q "Storage: none" && test -z "$(S ls -A /var/lib/systemd/coredump)"'
+  check "resolv.conf -> resolved stub, router DNS unused" on_vm 'readlink /etc/resolv.conf | grep -q stub-resolv.conf && ! resolvectl dns | grep -q "10\.0\.2\.3"'
+  check "DNS over TLS active and resolving" on_vm 'resolvectl status | grep -q "+DNSOverTLS" && resolvectl query --cache=no example.org >/dev/null && ss -tnH state established "( dport = :853 )" | grep -q .'
 }
 
 # no errors beyond the known VM ones
 check_journal() {
   log "journalctl -p 3 -b:"
   on_vm 'journalctl -p 3 -b --no-pager' | tee "$VMDIR/journal-p3.txt"
-  # polkit-agent-helper pam lines: the polkit check cancels its own password prompt on purpose
-  if grep -v -e '^-- ' -e 'TDX not supported' -e 'polkit-agent-helper-1\[[0-9]*\]: pam_unix(polkit-1:auth)' "$VMDIR/journal-p3.txt" | grep -q .; then
+  # self-inflicted: the polkit check cancels its own password prompt, the coredump check
+  # crashes a bash on purpose
+  if grep -v -e '^-- ' -e 'TDX not supported' -e 'polkit-agent-helper-1\[[0-9]*\]: pam_unix(polkit-1:auth)' \
+       -e 'systemd-coredump\[[0-9]*\]: Process [0-9]* (bash) of user [0-9]* terminated abnormally without generating a coredump' \
+       "$VMDIR/journal-p3.txt" | grep -q .; then
     log "FAIL  journal has errors beyond the known VM ones"; FAIL=1
   else log "OK    journal without relevant errors"; fi
 }

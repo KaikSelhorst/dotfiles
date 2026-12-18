@@ -53,7 +53,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Shell | `fish` (login shell, own prompt with git branch), `fzf`, `zoxide`, `eza`, `bat` |
 | Runtimes | `mise`, activated in fish (no runtime preinstalled) |
 | Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `systemd-boot-update`, `reflector.timer` (refreshes the Brazilian mirrorlist weekly, `/etc/xdg/reflector/reflector.conf`) |
-| Network | NetworkManager (`nmtui` for Wi-Fi) |
+| Network | NetworkManager (`nmtui` for Wi-Fi); DNS through systemd-resolved, encrypted (see Security) |
 | Locale | America/Porto_Velho, en_US.UTF-8, `us` keyboard (console, niri and XWayland) |
 
 Root is locked; administration via `sudo` (`wheel` group).
@@ -91,6 +91,14 @@ Scripts with `#!/bin/bash` keep running with bash. To switch back: `chsh -s /bin
   including after upgrades (hook `/etc/pacman.d/hooks/ksu-nosuid.hook`).
 - **`localsearch` indexer** (comes with nautilus from the gnome portal) is masked: it never
   indexes your home. To re-enable: `systemctl --user unmask localsearch-3.service`.
+- **Core dumps** are never written to disk (`/etc/systemd/coredump.conf.d/50-no-storage.conf`):
+  they hold the crashed program's memory (passwords, tokens). The crash is still logged:
+  `coredumpctl list`.
+- **Encrypted DNS:** every lookup goes over TLS (strict, no plaintext fallback) to Quad9,
+  or Cloudflare as backup (`/etc/systemd/resolved.conf.d/50-dns-over-tls.conf`).
+  NetworkManager no longer hands the router's DNS to the system (`dns=none`, `systemd-resolved=false`). Check:
+  `resolvectl status`. On a network that blocks port 853 (some corporate or hotel networks)
+  DNS stops working: set `DNSOverTLS=opportunistic` there and `sudo systemctl restart systemd-resolved`.
 - **Physical access:** unencrypted disk and emergency shell allowed. Whoever has the PC in
   hand has the data (no LUKS, by decision).
 
