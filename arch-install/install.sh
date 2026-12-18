@@ -55,8 +55,9 @@ PACKAGES=(
   mise
   # push-to-talk daemon reads the mouse through evdev
   python-evdev
-  # status bar; dconf holds the system-wide dark theme default
-  waybar dconf
+  # status bar; dconf holds the system-wide dark theme default; gnome-themes-extra ships
+  # Adwaita-dark for GTK 3 (also what Qt's gtk3 platform theme, i.e. Ladybird, follows)
+  waybar dconf gnome-themes-extra
   # keeps the Brazilian mirrorlist fresh (reflector.timer, weekly)
   reflector
   # Ladybird (AUR, Qt 6): native Wayland for Qt + media codecs for video/audio
@@ -159,17 +160,21 @@ preflight_checks() {
 # Values passed through the environment are used as-is (still validated); the rest is asked.
 ask_settings() {
   USER_RE='^[a-z_][a-z0-9_-]{0,31}$'
+  # also rejects names already taken by a system user/group (http, audio, users...): useradd
+  # would fail only after the disk is wiped. The live ISO carries the same base accounts.
+  user_ok() { [[ $1 =~ $USER_RE && $1 != root ]] && ! getent passwd "$1" >/dev/null && ! getent group "$1" >/dev/null; }
   HOST_RE='^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$'
 
   if [[ -z $INSTALL_USER ]]; then
     while :; do
       read -rp "Username [$DEFAULT_USER]: " INSTALL_USER </dev/tty
       INSTALL_USER=${INSTALL_USER:-$DEFAULT_USER}
-      [[ $INSTALL_USER =~ $USER_RE && $INSTALL_USER != root ]] && break
-      echo "invalid: lowercase letters, digits, '-' and '_', starting with a letter or '_' (max 32), not root."
+      user_ok "$INSTALL_USER" && break
+      echo "invalid: lowercase letters, digits, '-' and '_', starting with a letter or '_' (max 32),"
+      echo "         and not an existing system user or group (root, http, audio, users...)."
     done
   fi
-  [[ $INSTALL_USER =~ $USER_RE && $INSTALL_USER != root ]] || die "invalid INSTALL_USER: $INSTALL_USER"
+  user_ok "$INSTALL_USER" || die "invalid INSTALL_USER (bad format or an existing system user/group): $INSTALL_USER"
 
   if [[ -z $INSTALL_HOSTNAME ]]; then
     while :; do
@@ -448,12 +453,12 @@ vm.page-cluster = 0
 EOF
 
   # systemd-oomd: kills the guilty cgroup before the desktop freezes when RAM + zram run out.
-  # Arch ships no policy, so: swap-based on the whole system, pressure-based on user sessions.
-  # niri itself is never picked (killing it would end the session).
-  mkdir -p /mnt/etc/systemd/system/-.slice.d /mnt/etc/systemd/system/user@.service.d \
-           /mnt/etc/systemd/user/niri.service.d
-  printf '[Slice]\nManagedOOMSwap=kill\n' > /mnt/etc/systemd/system/-.slice.d/10-oomd.conf
-  printf '[Service]\nManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=50%%\n' \
+  # Arch ships no policy. Both rules watch the user session (user@.service), where the apps
+  # live: oomd only honors niri's "avoid" when the watched cgroup has the same owner as niri's,
+  # so a rule on -.slice (root) could kill niri and end the session. A leaking system service
+  # is left to the kernel OOM killer.
+  mkdir -p /mnt/etc/systemd/system/user@.service.d /mnt/etc/systemd/user/niri.service.d
+  printf '[Service]\nManagedOOMSwap=kill\nManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=50%%\n' \
     > /mnt/etc/systemd/system/user@.service.d/10-oomd.conf
   printf '[Service]\nManagedOOMPreference=avoid\n' > /mnt/etc/systemd/user/niri.service.d/10-oomd.conf
 }
@@ -693,14 +698,15 @@ class PipeWireWatch:
         return self.proc.stdout.fileno()
 
     def read(self):
-        """Returns (added_ids, removed_ids) of PTT streams; raises EOFError if pw-dump died."""
+        """Returns [(op, id)] in arrival order, op = "add" (PTT stream) or "del" (any object
+        removed). Order matters: PipeWire reuses ids. Raises EOFError if pw-dump died."""
         chunk = self.proc.stdout.read()
         if not chunk:
             if self.proc.poll() is not None:
                 raise EOFError
-            return set(), set()
+            return []
         self.buf += chunk.decode(errors="replace")
-        added, removed = set(), set()
+        ops = []
         while True:
             self.buf = self.buf.lstrip()
             try:
@@ -712,10 +718,10 @@ class PipeWireWatch:
                 if o.get("type") == "PipeWire:Interface:Node":
                     props = (o.get("info") or {}).get("props") or {}
                     if is_ptt_stream(props):
-                        added.add(o["id"])
+                        ops.append(("add", o["id"]))
                 elif o.get("info") is None and "id" in o:   # object removed
-                    removed.add(o["id"])
-        return added, removed
+                    ops.append(("del", o["id"]))
+        return ops
 
 
 def main():
@@ -758,15 +764,20 @@ def main():
         for key, _ in sel.select(timeout=TICK_S):
             if key.data == "pw":
                 try:
-                    added, removed = pw.read()
+                    ops = pw.read()
                 except EOFError:
                     sel.unregister(pw)
                     pw, pw_retry = None, time.monotonic() + 2
                     streams.clear()
                     continue
-                new = added - streams
-                streams |= added
-                streams -= removed
+                new = set()
+                for op, nid in ops:
+                    if op == "add" and nid not in streams:
+                        streams.add(nid)
+                        new.add(nid)
+                    elif op == "del":
+                        streams.discard(nid)
+                        new.discard(nid)
                 if new:
                     log(f"ptt streams: {sorted(streams)}")
                     if not paused and not held:
@@ -778,8 +789,11 @@ def main():
             except OSError:  # unplugged
                 sel.unregister(dev)
                 devices.pop(dev.path, None)
+                was_held = bool(held)
                 held.discard(dev.path)
                 log(f"lost {dev.path}")
+                if was_held and not held and not paused:  # unplugged mid-press: close the mic
+                    set_mute(streams, True)
                 continue
             for ev in events:
                 if ev.type != ecodes.EV_KEY or ev.code != KEY or ev.value == 2:
@@ -892,8 +906,13 @@ finish() {
   log "Cleaning the pacman cache"
   find /mnt/var/cache/pacman/pkg -mindepth 1 -delete
 
-  log "Installation complete. Remove the USB stick and reboot."
   chown_home
+  log "Installation complete. Remove the USB stick and reboot."
+  # tee runs in parallel: restore the terminal and give tee up to 5 s to drain before copying
+  # the log (bounded: a leftover background process holding the pipe must not hang the install)
+  exec >&3 2>&4 3>&- 4>&-
+  local i
+  for i in {1..50}; do kill -0 "$TEE_PID" 2>/dev/null || break; sleep 0.1; done
   install -m 600 "$LOG" /mnt/var/log/arch-install.log
   sync
   umount -R /mnt
@@ -902,7 +921,8 @@ finish() {
 # ---------------------------------------------------------------- main
 main() {
   parse_args "$@"
-  exec > >(tee -a "$LOG") 2>&1
+  exec 3>&1 4>&2 > >(tee -a "$LOG") 2>&1
+  TEE_PID=$!
 
   preflight_checks
   ask_settings
