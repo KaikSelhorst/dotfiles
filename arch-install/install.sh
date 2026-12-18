@@ -67,6 +67,12 @@ PACKAGES=(
   mise
   # push-to-talk daemon reads the mouse through evdev
   python-evdev
+  # status bar; dconf holds the system-wide dark theme default
+  waybar dconf
+  # keeps the Brazilian mirrorlist fresh (reflector.timer, weekly)
+  reflector
+  # Ladybird (AUR, Qt 6): native Wayland for Qt + media codecs for video/audio
+  qt6-wayland ffmpeg
 )
 
 # ---------------------------------------------------------------- helpers
@@ -432,11 +438,10 @@ if [[ $- == *i* && -z ${WAYLAND_DISPLAY:-} && $(tty) == /dev/tty1 ]]; then
 fi
 EOF
 
-# niri config: the package default, with foot instead of alacritty,
-# no waybar (not installed) and the configured keyboard layout
+# niri config: the package default (it already starts waybar), with foot instead of
+# alacritty and the configured keyboard layout
 mkdir -p "$HOME_DIR/.config/niri"
 sed -e 's/"alacritty"/"foot"/g' -e 's/Terminal: alacritty/Terminal: foot/' \
-    -e 's|^spawn-at-startup "waybar"|// spawn-at-startup "waybar"|' \
     /mnt/usr/share/doc/niri/default-config.kdl > "$HOME_DIR/.config/niri/config.kdl"
 sed -i "0,/xkb {/s//xkb {\n            layout \"$XKB_LAYOUT\"/" "$HOME_DIR/.config/niri/config.kdl"
 sed -i 's|{ spawn "swaylock"; }|{ spawn "swaylock" "-f" "-c" "000000"; }|' "$HOME_DIR/.config/niri/config.kdl"
@@ -454,6 +459,87 @@ spawn-at-startup "swayidle" "-w" "timeout" "600" "swaylock -f -c 000000" "timeou
 //     mode "2560x1440@143.998"
 //     variable-refresh-rate on-demand=true
 // }
+EOF
+
+# waybar: niri workspaces | clock | push-to-talk state, volume, network, cpu, ram, tray.
+# Text-only labels (no icon font needed). Clicking "PTT" pauses/resumes push-to-talk.
+mkdir -p "$HOME_DIR/.config/waybar"
+cat > "$HOME_DIR/.config/waybar/config.jsonc" <<'EOF'
+{
+    "layer": "top",
+    "position": "top",
+    "height": 26,
+    "modules-left": ["niri/workspaces", "niri/window"],
+    "modules-center": ["clock"],
+    "modules-right": ["custom/ptt", "wireplumber", "network", "cpu", "memory", "tray"],
+    "niri/window": { "max-length": 60 },
+    "clock": { "format": "{:%a %d %b  %H:%M}", "tooltip-format": "<tt>{calendar}</tt>" },
+    "custom/ptt": {
+        "exec": "test -e \"$XDG_RUNTIME_DIR/ptt-off\" && echo 'PTT off' || echo 'PTT'",
+        "interval": "once",
+        "signal": 8,
+        "on-click": "ptt-toggle",
+        "tooltip": false
+    },
+    "wireplumber": {
+        "format": "vol {volume}%",
+        "format-muted": "vol muted",
+        "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+        "scroll-step": 5
+    },
+    "network": {
+        "format-ethernet": "net up",
+        "format-wifi": "wifi {signalStrength}%",
+        "format-disconnected": "net down",
+        "tooltip-format": "{ifname} {ipaddr}"
+    },
+    "cpu": { "format": "cpu {usage}%", "interval": 5 },
+    "memory": { "format": "ram {percentage}%", "interval": 5 },
+    "tray": { "spacing": 8 }
+}
+EOF
+cat > "$HOME_DIR/.config/waybar/style.css" <<'EOF'
+* { font-family: "DejaVu Sans", sans-serif; font-size: 13px; min-height: 0; }
+window#waybar { background: #1e1e2e; color: #cdd6f4; }
+#workspaces button { padding: 0 6px; color: #6c7086; border-radius: 0; }
+#workspaces button.active { color: #cdd6f4; background: #313244; }
+#workspaces button.urgent { color: #f38ba8; }
+#clock, #custom-ptt, #wireplumber, #network, #cpu, #memory, #tray, #window { padding: 0 8px; }
+#custom-ptt { color: #a6e3a1; }
+#wireplumber.muted, #network.disconnected { color: #f38ba8; }
+EOF
+
+# Dark theme, system-wide default (the user can still change it with gsettings):
+# GTK 3 via gtk-theme, GTK 4/libadwaita and portal-aware apps (browsers, Electron) via color-scheme,
+# Qt apps (Ladybird) through Qt's gtk3 platform theme.
+mkdir -p /mnt/etc/dconf/profile /mnt/etc/dconf/db/local.d /mnt/etc/environment.d
+printf 'user-db:user\nsystem-db:local\n' > /mnt/etc/dconf/profile/user
+cat > /mnt/etc/dconf/db/local.d/00-dark-theme <<'EOF'
+[org/gnome/desktop/interface]
+color-scheme='prefer-dark'
+gtk-theme='Adwaita-dark'
+EOF
+chroot_run "dconf update"
+echo 'QT_QPA_PLATFORMTHEME=gtk3' > /mnt/etc/environment.d/90-qt-theme.conf
+
+# systemd-oomd: kills the guilty cgroup before the desktop freezes when RAM + zram run out.
+# Arch ships no policy, so: swap-based on the whole system, pressure-based on user sessions.
+# niri itself is never picked (killing it would end the session).
+mkdir -p /mnt/etc/systemd/system/-.slice.d /mnt/etc/systemd/system/user@.service.d \
+         /mnt/etc/systemd/user/niri.service.d
+printf '[Slice]\nManagedOOMSwap=kill\n' > /mnt/etc/systemd/system/-.slice.d/10-oomd.conf
+printf '[Service]\nManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=50%%\n' \
+  > /mnt/etc/systemd/system/user@.service.d/10-oomd.conf
+printf '[Service]\nManagedOOMPreference=avoid\n' > /mnt/etc/systemd/user/niri.service.d/10-oomd.conf
+
+# reflector.timer: refreshes the Brazilian mirrorlist weekly (same filters as the install)
+cat > /mnt/etc/xdg/reflector/reflector.conf <<'EOF'
+--save /etc/pacman.d/mirrorlist
+--country Brazil
+--protocol https
+--age 48
+--latest 10
+--sort rate
 EOF
 
 if [[ -n $SSH_PUBKEY ]]; then
@@ -655,6 +741,7 @@ else
     : > "$flag"
     echo "push-to-talk PAUSED (Discord mic always on)"
 fi
+pkill -RTMIN+8 -x waybar 2>/dev/null || true
 EOF
 chmod 755 /mnt/usr/local/bin/ptt-daemon /mnt/usr/local/bin/ptt-toggle
 
@@ -689,10 +776,46 @@ sed -i '0,/^binds {/s//binds {\n    \/\/ Push-to-talk: the side button is read b
   "$HOME_DIR/.config/niri/config.kdl"
 chroot_run "chown $INSTALL_USER:$INSTALL_USER /home/$INSTALL_USER/.config/niri/config.kdl"
 
+# ---------------------------------------------------------------- AUR: paru + Ladybird
+# makepkg never runs as root: the build runs as the user, allowed to call ONLY pacman
+# without a password, and only during this step. Not fatal: if the AUR is down the system
+# still works and the warning says what to run later.
+log "AUR: paru + Ladybird"
+# ladybird-bin repackages the official Ladybird .deb; makepkg checks its signature against
+# this key (pinned in the PKGBUILD too)
+LADYBIRD_KEY=4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE
+echo "$INSTALL_USER ALL=(root) NOPASSWD: /usr/bin/pacman" > /mnt/etc/sudoers.d/99-install-aur
+chmod 0440 /mnt/etc/sudoers.d/99-install-aur
+if arch-chroot /mnt sudo -u "$INSTALL_USER" -H env KEY="$LADYBIRD_KEY" bash -euo pipefail -c '
+    cd "$(mktemp -d)"
+    git clone --depth 1 https://aur.archlinux.org/paru-bin.git
+    (cd paru-bin && makepkg -si --noconfirm)
+    curl -fsSL https://apt.ladybird.org/ladybird.asc | gpg --batch --import
+    gpg --batch --list-keys "$KEY" >/dev/null
+    paru -S --noconfirm --skipreview ladybird-bin
+    gpgconf --kill all
+    rm -rf ~/.cache/paru "$PWD"'; then
+  # default browser: Ladybird
+  desktop=$(arch-chroot /mnt pacman -Qlq ladybird-bin | grep -m1 '/applications/.*\.desktop$' | xargs -r basename)
+  if [[ -n $desktop ]]; then
+    mkdir -p "$HOME_DIR/.config"
+    printf '[Default Applications]\n' > "$HOME_DIR/.config/mimeapps.list"
+    for m in text/html x-scheme-handler/http x-scheme-handler/https application/xhtml+xml; do
+      echo "$m=$desktop" >> "$HOME_DIR/.config/mimeapps.list"
+    done
+  fi
+else
+  echo "WARNING: AUR step failed; after the first login run: paru -S ladybird-bin (or rerun the paru-bin build)"
+fi
+arch-chroot /mnt sudo -u "$INSTALL_USER" gpgconf --kill all 2>/dev/null || true
+rm -f /mnt/etc/sudoers.d/99-install-aur
+chroot_run "chown -R $INSTALL_USER:$INSTALL_USER /home/$INSTALL_USER"
+
 # ---------------------------------------------------------------- services
 log "Services"
 # systemd-boot-update: updates the bootloader on the ESP when systemd is upgraded
-services=(NetworkManager fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer nftables)
+services=(NetworkManager fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer nftables
+          systemd-oomd reflector.timer)
 [[ -n $SSH_PUBKEY ]] && services+=(sshd)
 chroot_run "systemctl enable ${services[*]}"
 # GNOME file indexer (comes with nautilus from the gnome portal): never run it
