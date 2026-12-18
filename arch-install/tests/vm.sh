@@ -289,7 +289,7 @@ check_desktop() {
   check "waybar config is valid JSON" on_vm 'python3 -c "import json;json.load(open(\"$HOME/.config/waybar/config.jsonc\"))"'
   check "dark theme: gsettings prefer-dark + Adwaita-dark" on_vm 'gsettings get org.gnome.desktop.interface color-scheme | grep -q prefer-dark && gsettings get org.gnome.desktop.interface gtk-theme | grep -q Adwaita-dark'
   check "dark theme: portal reports color-scheme=dark to apps" on_vm 'busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme | grep -qx "v u 1"'
-  check "mako, polkit-gnome, wl-clipboard, discord installed" on_vm 'pacman -Q mako polkit-gnome wl-clipboard discord'
+  check "mako, polkit-gnome, wl-clipboard, libnotify installed" on_vm 'pacman -Q mako polkit-gnome wl-clipboard libnotify'
   # with an agent for niri's session, an interactive check waits for the password (timeout 124);
   # without one polkit answers at once "no agent is available" (rc 2)
   check "polkit agent registered for the niri session" on_vm 'pgrep -f polkit-gnome-authentication-agent-1 && { timeout 4 pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$(pgrep -xo niri)" --allow-user-interaction; test $? -eq 124; }'
@@ -297,12 +297,30 @@ check_desktop() {
   check "Mod+N dismisses notifications" on_vm 'grep -q "Mod+N .*makoctl" ~/.config/niri/config.kdl'
   # wl-copy forks a server that keeps the clipboard: its output must not hold the ssh channel open
   check "wl-copy / wl-paste work in the session" on_vm 'export WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); echo vmclip | wl-copy >/dev/null 2>&1 && test "$(timeout 5 wl-paste)" = vmclip'
-  check "discord: launcher present, host update skipped" on_vm 'command -v discord && grep -q "\"SKIP_HOST_UPDATE\": true" ~/.config/discord/settings.json'
   check "OpenMono Nerd: 8 styles installed from GitHub, with licenses" on_vm 'test "$(ls /usr/share/fonts/OpenMonoNerd/*.ttf | wc -l)" -eq 8 && test -f /usr/share/licenses/openmono-nerd/OFL.txt && fc-list : family | grep -qx "OpenMono Nerd"'
   check "OpenMono Nerd is the default for every generic family" on_vm 'for f in monospace sans-serif serif system-ui; do test "$(fc-match -f "%{family[0]}" "$f")" = "OpenMono Nerd" || exit 1; done'
   check "OpenMono Nerd in GTK, foot, waybar and mako" on_vm 'gsettings get org.gnome.desktop.interface font-name | grep -q "OpenMono Nerd 11" && gsettings get org.gnome.desktop.interface monospace-font-name | grep -q "OpenMono Nerd" && grep -qx "font=OpenMono Nerd:size=11" ~/.config/foot/foot.ini && grep -q "\"OpenMono Nerd\"" ~/.config/waybar/style.css && grep -qx "font=OpenMono Nerd 11" ~/.config/mako/config'
   check "dark theme: Adwaita-dark exists for GTK 3" on_vm 'test -f /usr/share/themes/Adwaita-dark/gtk-3.0/gtk.css'
   check "dark theme: Qt uses gtk3 platform theme" on_vm 'systemctl --user show-environment | grep -qx QT_QPA_PLATFORMTHEME=gtk3'
+}
+
+# Flathub + Discord (Flatpak), daily auto-update
+check_flatpak() {
+  check "flathub remote (system) + Discord flatpak, no pacman discord" on_vm 'flatpak remotes --system | grep -q "^flathub" && flatpak info --system com.discordapp.Discord && ! pacman -Q discord'
+  check "Discord launcher visible to the session (fuzzel), host update skipped" on_vm 'systemctl --user show-environment | grep -q "^XDG_DATA_DIRS=.*/var/lib/flatpak/exports/share" && test -f /var/lib/flatpak/exports/share/applications/com.discordapp.Discord.desktop && grep -q "\"SKIP_HOST_UPDATE\": true" ~/.var/app/com.discordapp.Discord/config/discord/settings.json'
+  log "starting Discord (flatpak) in the niri session"
+  on_vm 'export $(systemctl --user show-environment | grep -E "^(WAYLAND_DISPLAY|DISPLAY|XDG_DATA_DIRS|DBUS_SESSION_BUS_ADDRESS)=" | xargs); setsid -f flatpak run com.discordapp.Discord >/tmp/discord.log 2>&1' || true
+  sleep 25
+  check "Discord flatpak starts and stays up (sandboxed)" on_vm 'flatpak ps --columns=application | grep -qx com.discordapp.Discord'
+  on_vm 'flatpak kill com.discordapp.Discord' || true
+  check "flatpak-update.timer enabled, service runs clean" on_vm 'systemctl is-enabled -q flatpak-update.timer && S timeout 600 systemctl start flatpak-update.service && test "$(systemctl show -P Result flatpak-update.service)" = success'
+}
+
+# updates notifier
+check_updates_notifier() {
+  check "arch-audit works" on_vm 'arch-audit >/dev/null; test $? -le 1'
+  check "sys-updates prints valid waybar JSON" on_vm 'out=$(timeout 120 sys-updates) && printf "%s" "$out" | python3 -c "import json,sys;d=json.load(sys.stdin);assert \"text\" in d"'
+  check "waybar has the updates module (click -> sys-upgrade)" on_vm 'grep -q "\"custom/updates\"" ~/.config/waybar/config.jsonc && grep -q "sys-upgrade" ~/.config/waybar/config.jsonc && command -v sys-upgrade'
 }
 
 # paru + Ladybird
@@ -411,6 +429,8 @@ cmd_validate() { # boots the installed disk and checks the definition of done
   check_shell_dev
   check_push_to_talk
   check_desktop
+  check_flatpak
+  check_updates_notifier
   check_aur
   check_maintenance
   check_install_tuning

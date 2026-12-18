@@ -54,6 +54,8 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Runtimes | `mise`, activated in fish (no runtime preinstalled) |
 | Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `systemd-boot-update`, `reflector.timer` (refreshes the Brazilian mirrorlist weekly, `/etc/xdg/reflector/reflector.conf`) |
 | Network | NetworkManager (`nmtui` for Wi-Fi); DNS through systemd-resolved, encrypted (see Security) |
+| Flatpak | Flathub (system-wide). **Discord** comes from there (official, verified publisher), sandboxed away from the rest of the home; `flatpak-update.timer` updates apps and runtimes daily. Other apps: `flatpak install flathub <id>` |
+| Updates | waybar shows `upd N` (pending pacman + AUR + Flatpak updates) and, in red, `sec N` (packages whose update fixes a known CVE, from `arch-audit`); hidden when up to date, refreshed hourly. Click it to run `sys-upgrade` (`paru -Syu` + `flatpak update`) in foot |
 | Locale | America/Porto_Velho, en_US.UTF-8, `us` keyboard (console, niri and XWayland) |
 
 Root is locked; administration via `sudo` (`wheel` group).
@@ -99,6 +101,8 @@ Scripts with `#!/bin/bash` keep running with bash. To switch back: `chsh -s /bin
   NetworkManager no longer hands the router's DNS to the system (`dns=none`, `systemd-resolved=false`). Check:
   `resolvectl status`. On a network that blocks port 853 (some corporate or hotel networks)
   DNS stops working: set `DNSOverTLS=opportunistic` there and `sudo systemctl restart systemd-resolved`.
+- **Known vulnerabilities:** `arch-audit` lists installed packages with a CVE; `arch-audit -u`
+  only those an update already fixes (the waybar `sec N` count).
 - **Physical access:** unencrypted disk and emergency shell allowed. Whoever has the PC in
   hand has the data (no LUKS, by decision).
 

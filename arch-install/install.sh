@@ -68,8 +68,11 @@ PACKAGES=(
   # desktop plumbing: notifications (D-Bus activated), password prompts for apps that need
   # admin rights (polkit agent), clipboard from the terminal (wl-copy / wl-paste)
   mako polkit-gnome wl-clipboard
-  # voice chat (push-to-talk is set up for it, see setup_push_to_talk)
-  discord
+  # notify-send: scripts and terminal apps send desktop notifications through it
+  libnotify
+  # sandboxed apps from Flathub (Discord comes from there, see install_flatpaks); arch-audit lists
+  # installed packages with known CVEs (waybar updates module)
+  flatpak arch-audit
 )
 
 # ladybird-bin repackages the official Ladybird .deb; makepkg checks its signature
@@ -648,10 +651,11 @@ border-color=#f38ba8
 default-timeout=0
 EOF
 
-  # Discord: the Arch package lags the upstream release by a few hours; without this Discord
-  # refuses to start ("update available") instead of waiting for pacman
-  mkdir -p "$HOME_DIR/.config/discord"
-  echo '{ "SKIP_HOST_UPDATE": true }' > "$HOME_DIR/.config/discord/settings.json"
+  # Discord (Flatpak): Flathub can lag the upstream release by a few hours; without this Discord
+  # refuses to start ("update available") instead of waiting for the next flatpak update
+  local discord_cfg="$HOME_DIR/.var/app/com.discordapp.Discord/config/discord"
+  mkdir -p "$discord_cfg"
+  echo '{ "SKIP_HOST_UPDATE": true }' > "$discord_cfg/settings.json"
 
   # waybar: niri workspaces | clock | push-to-talk state, volume, network, cpu, ram, tray.
   # Text-only labels (no icon font needed). Clicking "PTT" pauses/resumes push-to-talk.
@@ -663,9 +667,16 @@ EOF
     "height": 26,
     "modules-left": ["niri/workspaces", "niri/window"],
     "modules-center": ["clock"],
-    "modules-right": ["custom/ptt", "wireplumber", "network", "cpu", "memory", "tray"],
+    "modules-right": ["custom/updates", "custom/ptt", "wireplumber", "network", "cpu", "memory", "tray"],
     "niri/window": { "max-length": 60 },
     "clock": { "format": "{:%a %d %b  %H:%M}", "tooltip-format": "<tt>{calendar}</tt>" },
+    "custom/updates": {
+        "exec": "sys-updates",
+        "return-type": "json",
+        "interval": 3600,
+        "signal": 9,
+        "on-click": "foot -e sys-upgrade"
+    },
     "custom/ptt": {
         "exec": "test -e \"$XDG_RUNTIME_DIR/ptt-off\" && echo 'PTT off' || echo 'PTT'",
         "interval": "once",
@@ -696,8 +707,10 @@ window#waybar { background: #1e1e2e; color: #cdd6f4; }
 #workspaces button { padding: 0 6px; color: #6c7086; border-radius: 0; }
 #workspaces button.active { color: #cdd6f4; background: #313244; }
 #workspaces button.urgent { color: #f38ba8; }
-#clock, #custom-ptt, #wireplumber, #network, #cpu, #memory, #tray, #window { padding: 0 8px; }
+#clock, #custom-updates, #custom-ptt, #wireplumber, #network, #cpu, #memory, #tray, #window { padding: 0 8px; }
 #custom-ptt { color: #a6e3a1; }
+#custom-updates { color: #f9e2af; }
+#custom-updates.security { color: #f38ba8; }
 #wireplumber.muted, #network.disconnected { color: #f38ba8; }
 EOF
 
@@ -795,7 +808,8 @@ def is_ptt_stream(props):
     if props.get("media.class") != "Stream/Input/Audio":
         return False
     names = " ".join(str(props.get(k, "")) for k in
-                     ("application.name", "application.process.binary", "node.name")).lower()
+                     ("application.name", "application.process.binary", "node.name",
+                      "application.id", "pipewire.access.portal.app_id")).lower()
     return any(a in names for a in APPS)
 
 
@@ -1073,11 +1087,79 @@ EOF
   fi
 }
 
+# Waybar "upd N" / "sec N": pending updates (pacman, AUR, Flatpak) and how many fix a known CVE
+# (arch-audit). Hidden when everything is up to date; clicking runs sys-upgrade in foot.
+install_update_tools() {
+  log "Update notifier (waybar) + Flatpak auto-update"
+  cat > /mnt/usr/local/bin/sys-updates <<'EOF'
+#!/bin/sh
+# waybar module (JSON): pending updates and security fixes; empty text hides the module
+repo=$(checkupdates 2>/dev/null | wc -l)
+aur=0; command -v paru >/dev/null && aur=$(paru -Qua 2>/dev/null | wc -l)
+flat=$(flatpak remote-ls --updates --system --columns=application 2>/dev/null | wc -l)
+sec_list=$(arch-audit -u -q 2>/dev/null | tr '\n' ' ')
+sec=$(printf '%s' "$sec_list" | wc -w)
+total=$((repo + aur + flat))
+if [ "$total" -eq 0 ] && [ "$sec" -eq 0 ]; then echo '{"text": ""}'; exit 0; fi
+text="upd $total"; class=updates
+if [ "$sec" -gt 0 ]; then text="$text sec $sec"; class=security; fi
+tip="pacman $repo, AUR $aur, flatpak $flat"
+[ "$sec" -gt 0 ] && tip="$tip\\nCVE fixed by updating: $sec_list"
+printf '{"text": "%s", "class": "%s", "tooltip": "%s"}\n' "$text" "$class" "$tip"
+EOF
+  cat > /mnt/usr/local/bin/sys-upgrade <<'EOF'
+#!/bin/sh
+# Updates everything: repos + AUR (paru), then Flatpak; refreshes the waybar module
+if command -v paru >/dev/null; then paru -Syu; else sudo pacman -Syu; fi
+flatpak update
+pkill -RTMIN+9 -x waybar 2>/dev/null
+printf '\nDone. Press Enter to close.'; read -r _
+EOF
+  chmod 755 /mnt/usr/local/bin/sys-updates /mnt/usr/local/bin/sys-upgrade
+
+  # Flatpak apps are sandboxed and Flathub builds are reviewed: update them daily, unattended
+  cat > /mnt/etc/systemd/system/flatpak-update.service <<'EOF'
+[Unit]
+Description=Update Flatpak apps and runtimes
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flatpak update --system --noninteractive -y
+ExecStart=/usr/bin/flatpak uninstall --system --unused --noninteractive -y
+EOF
+  cat > /mnt/etc/systemd/system/flatpak-update.timer <<'EOF'
+[Unit]
+Description=Daily Flatpak update
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+}
+
+# Flathub, system-wide; Discord from there (official, verified publisher), sandboxed away from
+# the rest of the home. Not fatal: the warning says what to run later.
+install_flatpaks() {
+  log "Flatpak: Flathub + Discord"
+  if ! chroot_run "flatpak remote-add --system --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+                   flatpak install --system --noninteractive -y flathub com.discordapp.Discord"; then
+    echo "WARNING: Flatpak step failed; after the first login run:"
+    echo "         flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+    echo "         flatpak install flathub com.discordapp.Discord"
+  fi
+}
+
 enable_services() {
   log "Services"
   # systemd-boot-update: updates the bootloader on the ESP when systemd is upgraded
   local services=(NetworkManager fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer nftables
-            systemd-oomd reflector.timer systemd-resolved)
+            systemd-oomd reflector.timer systemd-resolved flatpak-update.timer)
   if [[ -n $SSH_PUBKEY ]]; then services+=(sshd); fi
   chroot_run "systemctl enable ${services[*]}"
   # GNOME file indexer (comes with nautilus from the gnome portal): never run it
@@ -1136,6 +1218,8 @@ main() {
   chown_home
   install_aur_apps
   install_claude_code
+  install_flatpaks
+  install_update_tools
 
   enable_services
   finish
