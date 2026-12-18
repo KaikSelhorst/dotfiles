@@ -22,6 +22,12 @@ LOCALE="en_US.UTF-8"
 KEYMAP="us"
 XKB_LAYOUT="us"
 ESP_SIZE="1G"
+# btrfs: subvolume -> mount point. @ (/) is what root snapshots cover; logs, the package cache
+# and the snapshots themselves live outside it, so restoring / never rewinds them.
+BTRFS_OPTS="noatime,compress=zstd:1"
+# @flatpak: the daily Flatpak updates would otherwise pile up inside every root snapshot.
+SUBVOLS=("@home:/home" "@log:/var/log" "@pkg:/var/cache/pacman/pkg" "@flatpak:/var/lib/flatpak"
+         "@snapshots:/.snapshots")
 SSH_PUBKEY="${SSH_PUBKEY:-}"
 
 PACKAGES=(
@@ -48,6 +54,11 @@ PACKAGES=(
   foot fuzzel ttf-dejavu
   # memory
   zram-generator
+  # btrfs tools; snapper + snap-pac: a root snapshot before and after every pacman transaction
+  btrfs-progs snapper snap-pac
+  # bootloader: GRUB reads btrfs, so the kernel is part of every snapshot; grub-btrfs lists the
+  # snapshots in the boot menu (inotify-tools: grub-btrfsd refreshes it on each new snapshot)
+  grub efibootmgr grub-btrfs inotify-tools
   # maintenance (paccache.timer caps the pacman cache)
   pacman-contrib
   # development: git + toolchain for makepkg/AUR (gcc, make, fakeroot, ...)
@@ -267,7 +278,7 @@ setup_mirrors() {
 }
 
 partition_disk() {
-  log "Partitioning $DISK_DEV (GPT: ESP ${ESP_SIZE} + ext4 root)"
+  log "Partitioning $DISK_DEV (GPT: ESP ${ESP_SIZE} + btrfs root)"
   umount -R /mnt 2>/dev/null || true
   swapoff -a || true
   wipefs -af "$DISK_DEV"
@@ -283,10 +294,19 @@ partition_disk() {
   # Leftovers from old systems (Windows NTFS/BitLocker) inside the new partitions
   wipefs -af "$ESP" "$ROOT"
   mkfs.fat -F32 -n EFI "$ESP"
-  mkfs.ext4 -F -L root "$ROOT"
+  mkfs.btrfs -f -L root "$ROOT"
 
-  mount -o noatime "$ROOT" /mnt
-  mount --mkdir -o noatime,fmask=0077,dmask=0077 "$ESP" /mnt/boot
+  local entry
+  mount "$ROOT" /mnt
+  btrfs subvolume create /mnt/@
+  for entry in "${SUBVOLS[@]}"; do btrfs subvolume create "/mnt/${entry%%:*}"; done
+  umount /mnt
+  mount -o "$BTRFS_OPTS,subvol=@" "$ROOT" /mnt
+  for entry in "${SUBVOLS[@]}"; do
+    mount --mkdir -o "$BTRFS_OPTS,subvol=${entry%%:*}" "$ROOT" "/mnt${entry#*:}"
+  done
+  # ESP at /efi: GRUB and its config live there; kernels stay in /boot, inside @ and its snapshots
+  mount --mkdir -o noatime,fmask=0077,dmask=0077 "$ESP" /mnt/efi
 }
 
 # Written BEFORE pacstrap: the linux package hook builds the initramfs only once,
@@ -297,6 +317,12 @@ preconfigure_initramfs() {
   echo "KEYMAP=$KEYMAP" > /mnt/etc/vconsole.conf
   # Make sure amdgpu is in the initramfs (early KMS) even if autodetect misses it
   echo 'MODULES=(amdgpu)' > /mnt/etc/mkinitcpio.conf.d/amdgpu.conf
+  # grub-btrfs-overlayfs: a read-only snapshot picked in the boot menu boots with a writable
+  # overlay on top (changes vanish at reboot). It is a busybox runtime hook (run_latehook), which
+  # the systemd initramfs never runs: hence the classic base/udev initramfs (keymap reads the
+  # same vconsole.conf). Nothing here needs the systemd one (no LUKS).
+  echo 'HOOKS=(base udev autodetect microcode modconf kms keyboard keymap block filesystems fsck grub-btrfs-overlayfs)' \
+    > /mnt/etc/mkinitcpio.conf.d/hooks.conf
   # Default image only; recovery uses nomodeset (see boot entries)
   cat > /mnt/etc/mkinitcpio.d/linux.preset <<'EOF'
 ALL_kver="/boot/vmlinuz-linux"
@@ -313,6 +339,9 @@ install_packages() {
   [[ -f /mnt/boot/initramfs-linux.img ]] || chroot_run "mkinitcpio -P"
 
   genfstab -U /mnt >> /mnt/etc/fstab
+  # mount btrfs subvolumes by name only: after a rollback (rollback-root) @ is a new subvolume
+  # with a new id, and a pinned subvolid= would point at the old one
+  sed -i 's/,subvolid=[0-9]*//' /mnt/etc/fstab
   cat /mnt/etc/fstab
 }
 
@@ -467,34 +496,73 @@ EOF
 }
 
 configure_boot() {
-  log "systemd-boot"
-  chroot_run "bootctl install"
-  local ROOT_UUID BASE_CMDLINE CMDLINE
-  ROOT_UUID="$(blkid -s UUID -o value "$ROOT")"
-  BASE_CMDLINE="root=UUID=$ROOT_UUID rw zswap.enabled=0"
-  if (( TEST_MODE )); then BASE_CMDLINE+=" console=tty0 console=ttyS0,115200"; fi
-  CMDLINE="$BASE_CMDLINE amd_pstate=active nowatchdog quiet loglevel=3"
+  log "GRUB"
+  local grub_default=/mnt/etc/default/grub cmdline="zswap.enabled=0"
+  if (( TEST_MODE )); then cmdline+=" console=tty0 console=ttyS0,115200"; fi
+  # GRUB_DEFAULT=saved: grub-reboot (one-shot entry) works; the default stays the first entry.
+  # Microcode is already embedded in the initramfs (mkinitcpio "microcode" hook): no second copy.
+  patch_file "$grub_default" \
+    -e 's|^GRUB_DEFAULT=.*|GRUB_DEFAULT=saved|' \
+    -e 's|^GRUB_TIMEOUT=.*|GRUB_TIMEOUT=3|' \
+    -e "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"amd_pstate=active nowatchdog quiet loglevel=3\"|" \
+    -e "s|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX=\"$cmdline\"|"
+  require "$grub_default" '^GRUB_DEFAULT=saved'
+  require "$grub_default" '^GRUB_CMDLINE_LINUX="zswap'
+  echo 'GRUB_EARLY_INITRD_LINUX_STOCK=""' >> "$grub_default"
 
-  cat > /mnt/boot/loader/loader.conf <<EOF
-default arch.conf
-timeout 3
-console-mode max
-editor no
-EOF
-  # microcode is already embedded in the initramfs (mkinitcpio "microcode" hook)
-  cat > /mnt/boot/loader/entries/arch.conf <<EOF
-title   Arch Linux
-linux   /vmlinuz-linux
-initrd  /initramfs-linux.img
-options $CMDLINE
-EOF
   # Recovery: no video driver (nomodeset) -> always gives a tty, even if amdgpu hangs
-  cat > /mnt/boot/loader/entries/arch-recovery.conf <<EOF
-title   Arch Linux (recovery: nomodeset)
-linux   /vmlinuz-linux
-initrd  /initramfs-linux.img
-options $BASE_CMDLINE nomodeset
+  cat > /mnt/etc/grub.d/15_recovery_nomodeset <<'EOF'
+#!/bin/sh
+set -e
+. /usr/share/grub/grub-mkconfig_lib
+kernel=$(make_system_path_relative_to_its_root /boot/vmlinuz-linux)
+initrd=$(make_system_path_relative_to_its_root /boot/initramfs-linux.img)
+echo "Adding boot menu entry: recovery (nomodeset)" >&2
+echo "menuentry 'Arch Linux (recovery: nomodeset)' --id arch-recovery {"
+prepare_grub_to_access_device "$GRUB_DEVICE_BOOT" | sed 's/^/\t/'
+printf '\tlinux %s root=UUID=%s rw rootflags=subvol=@ %s nomodeset\n' "$kernel" "$GRUB_DEVICE_UUID" "$GRUB_CMDLINE_LINUX"
+printf '\tinitrd %s\n}\n' "$initrd"
 EOF
+  chmod 755 /mnt/etc/grub.d/15_recovery_nomodeset
+
+  # grub-btrfs: GRUB's directory (grub.cfg, grubenv) is on the ESP, not the default /boot/grub
+  cat >> /mnt/etc/default/grub-btrfs/config <<'EOF'
+
+# arch-install: GRUB lives on the ESP (/efi/grub); kernels are in /boot
+GRUB_BTRFS_GRUB_DIRNAME="/efi/grub"
+GRUB_BTRFS_BOOT_DIRNAME="/boot"
+EOF
+
+  # grub-update: (re)installs GRUB on the ESP (NVRAM entry + the removable fallback path, which
+  # survives firmware that forgets boot entries) and regenerates the menu. Also run on every
+  # grub package upgrade, so the bootloader never lags behind its modules.
+  cat > /mnt/usr/local/bin/grub-update <<'EOF'
+#!/bin/sh
+# Reinstalls GRUB to the ESP and rebuilds /efi/grub/grub.cfg (use this, not grub-mkconfig -o /boot/...)
+set -e
+[ "$(id -u)" -eq 0 ] || exec sudo "$0" "$@"
+grub-install --target=x86_64-efi --efi-directory=/efi --boot-directory=/efi --bootloader-id=GRUB
+grub-install --target=x86_64-efi --efi-directory=/efi --boot-directory=/efi --removable
+grub-mkconfig -o /efi/grub/grub.cfg
+EOF
+  chmod 755 /mnt/usr/local/bin/grub-update
+  mkdir -p /mnt/etc/pacman.d/hooks
+  cat > /mnt/etc/pacman.d/hooks/95-grub-update.hook <<'EOF'
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = grub
+
+[Action]
+Description = Reinstalling GRUB to the ESP...
+When = PostTransaction
+Exec = /usr/local/bin/grub-update
+EOF
+  # first install only; the menu is generated at the end (configure_snapshots), once the
+  # baseline snapshots exist for grub-btrfs to list
+  chroot_run "grub-install --target=x86_64-efi --efi-directory=/efi --boot-directory=/efi --bootloader-id=GRUB
+              grub-install --target=x86_64-efi --efi-directory=/efi --boot-directory=/efi --removable"
 }
 
 configure_memory() {
@@ -526,6 +594,10 @@ EOF
 create_user() {
   log "User $INSTALL_USER"
   chroot_run "useradd -m -G wheel -s /usr/bin/fish $INSTALL_USER"
+  # ~/.cache churns all day (browser, Discord, build caches): its own subvolume keeps it out of
+  # the hourly home snapshots
+  btrfs subvolume create "/mnt/home/$INSTALL_USER/.cache"
+  chroot_run "chown $INSTALL_USER:$INSTALL_USER /home/$INSTALL_USER/.cache && chmod 700 /home/$INSTALL_USER/.cache"
   printf '%s:%s\n' "$INSTALL_USER" "$USER_PASSWORD" | arch-chroot /mnt chpasswd
   echo '%wheel ALL=(ALL:ALL) ALL' > /mnt/etc/sudoers.d/10-wheel
   chmod 0440 /mnt/etc/sudoers.d/10-wheel
@@ -1155,11 +1227,67 @@ install_flatpaks() {
   fi
 }
 
+# snapper, configured last so the install itself leaves no snapshots behind; one baseline each.
+#   root: pre/post pair per pacman transaction (snap-pac), last 10 kept, no timeline
+#   home: hourly timeline, 6 hourly + 7 daily kept; the user lists/restores own files without sudo
+# The kernel lives on the ESP (FAT32), outside every snapshot: see the README before a rollback.
+configure_snapshots() {
+  log "Snapshots (snapper)"
+  local tpl=/mnt/usr/share/snapper/config-templates/default key
+  [[ -f $tpl ]] || die "snapper config template not found: $tpl"
+  for key in SUBVOLUME TIMELINE_CREATE NUMBER_LIMIT NUMBER_LIMIT_IMPORTANT ALLOW_USERS SYNC_ACL \
+             TIMELINE_LIMIT_HOURLY TIMELINE_LIMIT_DAILY TIMELINE_LIMIT_WEEKLY TIMELINE_LIMIT_MONTHLY \
+             TIMELINE_LIMIT_QUARTERLY TIMELINE_LIMIT_YEARLY; do
+    require "$tpl" "^$key="
+  done
+  mkdir -p /mnt/etc/snapper/configs /mnt/etc/conf.d
+  sed -e 's|^SUBVOLUME=.*|SUBVOLUME="/"|' -e 's|^TIMELINE_CREATE=.*|TIMELINE_CREATE="no"|' \
+      -e 's|^NUMBER_LIMIT=.*|NUMBER_LIMIT="10"|' -e 's|^NUMBER_LIMIT_IMPORTANT=.*|NUMBER_LIMIT_IMPORTANT="5"|' \
+      "$tpl" > /mnt/etc/snapper/configs/root
+  sed -e 's|^SUBVOLUME=.*|SUBVOLUME="/home"|' -e 's|^TIMELINE_CREATE=.*|TIMELINE_CREATE="yes"|' \
+      -e 's|^TIMELINE_LIMIT_HOURLY=.*|TIMELINE_LIMIT_HOURLY="6"|' -e 's|^TIMELINE_LIMIT_DAILY=.*|TIMELINE_LIMIT_DAILY="7"|' \
+      -e 's/^TIMELINE_LIMIT_\(WEEKLY\|MONTHLY\|QUARTERLY\|YEARLY\)=.*/TIMELINE_LIMIT_\1="0"/' \
+      -e "s|^ALLOW_USERS=.*|ALLOW_USERS=\"$INSTALL_USER\"|" -e 's|^SYNC_ACL=.*|SYNC_ACL="yes"|' \
+      "$tpl" > /mnt/etc/snapper/configs/home
+  echo 'SNAPPER_CONFIGS="root home"' > /mnt/etc/conf.d/snapper
+  # root's .snapshots is the @snapshots subvolume (already mounted); home's is nested in @home
+  btrfs subvolume create /mnt/home/.snapshots
+  chmod 750 /mnt/.snapshots /mnt/home/.snapshots
+  chroot_run "snapper --no-dbus -c root create -d 'fresh install' && snapper --no-dbus -c home create -d 'fresh install'"
+
+  # rollback-root N: root snapshot N becomes / from the next boot (kernel included: /boot is in
+  # the snapshot). Works from the running system or from a snapshot booted in the GRUB menu.
+  cat > /mnt/usr/local/bin/rollback-root <<'EOF'
+#!/bin/sh
+# rollback-root N: makes root snapshot N (sudo snapper -c root list) the new / from the next boot.
+# The current / is kept as @broken-<date>; delete it once everything works (command printed below).
+set -eu
+n=${1:?usage: rollback-root <snapshot number>   (list: sudo snapper -c root list)}
+[ "$(id -u)" -eq 0 ] || exec sudo "$0" "$@"
+dev=$(findmnt -no SOURCE /.snapshots | sed 's/\[.*//')
+top=$(mktemp -d)
+mount -o subvol=/ "$dev" "$top"
+trap 'umount "$top"; rmdir "$top"' EXIT
+[ -d "$top/@snapshots/$n/snapshot" ] || { echo "no root snapshot $n" >&2; exit 1; }
+stamp=$(date +%Y%m%d-%H%M%S)
+mv "$top/@" "$top/@broken-$stamp"
+btrfs subvolume snapshot "$top/@snapshots/$n/snapshot" "$top/@"
+echo "Done: snapshot $n is / from the next boot; the old / is kept as @broken-$stamp. Reboot now."
+echo "Once all is fine: sudo mount -o subvol=/ $dev /mnt && sudo btrfs subvolume delete /mnt/@broken-$stamp && sudo umount /mnt"
+EOF
+  chmod 755 /mnt/usr/local/bin/rollback-root
+
+  # boot menu, now that grub-btrfs has snapshots to list
+  chroot_run "grub-mkconfig -o /efi/grub/grub.cfg"
+  require /mnt/efi/grub/grub.cfg "arch-recovery"
+  require /mnt/efi/grub/grub-btrfs.cfg "fresh install"
+}
+
 enable_services() {
   log "Services"
-  # systemd-boot-update: updates the bootloader on the ESP when systemd is upgraded
-  local services=(NetworkManager fstrim.timer systemd-timesyncd systemd-boot-update paccache.timer nftables
-            systemd-oomd reflector.timer systemd-resolved flatpak-update.timer)
+  local services=(NetworkManager fstrim.timer systemd-timesyncd paccache.timer nftables
+            systemd-oomd reflector.timer systemd-resolved flatpak-update.timer
+            snapper-timeline.timer snapper-cleanup.timer btrfs-scrub@-.timer grub-btrfsd)
   if [[ -n $SSH_PUBKEY ]]; then services+=(sshd); fi
   chroot_run "systemctl enable ${services[*]}"
   # GNOME file indexer (comes with nautilus from the gnome portal): never run it
@@ -1220,6 +1348,7 @@ main() {
   install_claude_code
   install_flatpaks
   install_update_tools
+  configure_snapshots
 
   enable_services
   finish

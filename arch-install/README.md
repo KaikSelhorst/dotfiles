@@ -33,8 +33,8 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 
 | Area | Choice |
 |---|---|
-| Boot | UEFI, GPT, systemd-boot, `linux` kernel |
-| Disk | 1 GiB ESP (FAT32) + ext4 root with `noatime`; `fstrim.timer` |
+| Boot | UEFI, GPT, **GRUB** (on the ESP, mounted at `/efi`; also at the removable fallback path), `linux` kernel in `/boot` **inside the root snapshots**; boot menu lists the snapshots (grub-btrfs) |
+| Disk | 1 GiB ESP (FAT32, `/efi`) + **btrfs** root (`noatime,compress=zstd:1`), subvolumes `@` `/`, `@home`, `@log` `/var/log`, `@pkg` (pacman cache), `@flatpak` `/var/lib/flatpak`, `@snapshots`, plus `~/.cache` as its own subvolume (out of the home snapshots); `fstrim.timer`, monthly `btrfs scrub` (checks every block's checksum). Snapshots: see below |
 | Memory | zram (½ of RAM, zstd), zswap off, ArchWiki sysctl tuning; no disk swap; `systemd-oomd` kills a runaway app before the desktop freezes (never niri) |
 | CPU | `amd-ucode` (embedded in the initramfs), `amd_pstate=active`, `nowatchdog` + `sp5100_tco` blacklisted |
 | GPU | `mesa`, `vulkan-radeon`, `amdgpu` forced into the initramfs (early KMS) |
@@ -52,7 +52,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Claude Code | official native installer (`~/.local/bin/claude`, self-updating); config in `~/.ai/claude` (`CLAUDE_CONFIG_DIR`, set for fish, bash and the niri session) with `model: opus`, dark theme, fullscreen TUI. Log in on the first `claude` run |
 | Shell | `fish` (login shell, own prompt with git branch), `fzf`, `zoxide`, `eza`, `bat` |
 | Runtimes | `mise`, activated in fish (no runtime preinstalled) |
-| Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `systemd-boot-update`, `reflector.timer` (refreshes the Brazilian mirrorlist weekly, `/etc/xdg/reflector/reflector.conf`) |
+| Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `grub-update` after every `grub` upgrade (pacman hook), `reflector.timer` (refreshes the Brazilian mirrorlist weekly, `/etc/xdg/reflector/reflector.conf`) |
 | Network | NetworkManager (`nmtui` for Wi-Fi); DNS through systemd-resolved, encrypted (see Security) |
 | Flatpak | Flathub (system-wide). **Discord** comes from there (official, verified publisher), sandboxed away from the rest of the home; `flatpak-update.timer` updates apps and runtimes daily. Other apps: `flatpak install flathub <id>` |
 | Updates | waybar shows `upd N` (pending pacman + AUR + Flatpak updates) and, in red, `sec N` (packages whose update fixes a known CVE, from `arch-audit`); hidden when up to date, refreshed hourly. Click it to run `sys-upgrade` (`paru -Syu` + `flatpak update`) in foot |
@@ -64,6 +64,38 @@ Root is locked; administration via `sudo` (`wheel` group).
 break or lack features such as WebRTC. If one does not work, install a second browser for it,
 e.g. `sudo pacman -S firefox`. The AUR step needs internet at install time; if the AUR is down
 the install still finishes and prints what to run later (`paru -S ladybird-bin`).
+
+## Snapshots (btrfs + snapper)
+
+| Config | What | Kept |
+|---|---|---|
+| `root` (`/`) | before and after **every pacman transaction** (snap-pac), plus "fresh install" | last 10 |
+| `home` (`/home`) | every hour, plus "fresh install" | 6 hourly + 7 daily |
+
+**Get a file back** (no sudo, for your home):
+
+```
+snapper -c home list                               # pick the snapshot number N
+snapper -c home undochange N..0 ~/path/to/file     # or copy it from /home/.snapshots/N/snapshot/
+```
+
+**Undo an update that broke something.** The kernel lives in `/boot`, inside the root
+snapshots, so a snapshot is always a matching kernel + modules + system.
+
+1. `sudo snapper -c root list`: the `pre` snapshot of the bad `pacman` transaction is N.
+2. If the system still boots: `rollback-root N`, then reboot.
+3. If it does not boot: in the GRUB menu open *Arch Linux snapshots*, pick snapshot N and
+   boot it (read-only with a throwaway overlay). Check that it works, then run
+   `rollback-root N` there and reboot. (In that mode `systemd-remount-fs` shows as failed and
+   the system as *degraded*: expected, the overlay root cannot take btrfs mount options.)
+
+`rollback-root` keeps the broken system as `@broken-<date>` and prints the command to delete
+it once everything works. Logs, the pacman cache, Flatpaks and the snapshots are separate
+subvolumes, so a rollback never rewinds them.
+
+Small breakage (a config file): `sudo snapper -c root undochange N..0 /etc/that/file`.
+
+Snapshots live on the same disk: they do not replace a backup.
 
 ## Shell (fish)
 
@@ -111,7 +143,7 @@ Scripts with `#!/bin/bash` keep running with bash. To switch back: `chsh -s /bin
 Not testable in the VM. What the script guarantees: current kernel and mesa from the
 repositories, `linux-firmware-amdgpu` and `amdgpu` in the initramfs.
 
-**If the screen goes black on first boot:** in the systemd-boot menu, choose
+**If the screen goes black on first boot:** in the GRUB menu, choose
 *Arch Linux (recovery: nomodeset)*. That entry boots without a video driver and always gives
 you a tty. Then check `journalctl -b -1 -k | grep -i amdgpu`.
 
@@ -123,7 +155,7 @@ you a tty. Then check `journalctl -b -1 -k | grep -i amdgpu`.
   `amd_pstate` does not load and the kernel falls back to `acpi-cpufreq`. Check with
   `cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_driver` (should be `amd-pstate-epp`).
 - **Secure Boot = Disabled**: the Arch ISO does not boot with it on, and the installed
-  systemd-boot is not signed. If you enabled Secure Boot for Windows 11, turn it off before
+  GRUB is not signed. If you enabled Secure Boot for Windows 11, turn it off before
   starting. It can be re-enabled later with your own keys via `sbctl`.
 
 ## If something goes wrong at boot
@@ -132,7 +164,14 @@ you a tty. Then check `journalctl -b -1 -k | grep -i amdgpu`.
 - **Boot drops into "emergency mode"** (fstab, fsck): press Enter to get a root shell,
   even with root locked (`SYSTEMD_SULOGIN_FORCE=1`). This costs no security because the disk
   is not encrypted.
-- Last resort: USB stick → `mount /dev/nvme0n1p2 /mnt && mount /dev/nvme0n1p1 /mnt/boot && arch-chroot /mnt`.
+- **An update broke the boot:** pick an earlier snapshot in the GRUB menu (*Arch Linux
+  snapshots*), then `rollback-root N` (see Snapshots).
+- **GRUB itself is broken:** USB stick → `mount -o subvol=@ /dev/nvme0n1p2 /mnt &&
+  mount /dev/nvme0n1p1 /mnt/efi && arch-chroot /mnt grub-update`.
+- **Boot menu:** regenerate with `grub-update` (not `grub-mkconfig -o /boot/grub/...`: GRUB's
+  config is on the ESP, `/efi/grub`). The editor (`e` in the menu) is open: anyone at the
+  keyboard can change kernel options, which adds nothing to what physical access to an
+  unencrypted disk already gives.
 
 ## New hardware
 

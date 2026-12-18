@@ -348,13 +348,30 @@ check_install_tuning() {
   check "lean firmware (no linux-firmware meta)" on_vm '! pacman -Q linux-firmware && pacman -Q linux-firmware-amdgpu'
   check "nowatchdog on cmdline" on_vm 'grep -q nowatchdog /proc/cmdline'
   check "sp5100_tco blacklisted" on_vm 'test -f /etc/modprobe.d/blacklist-watchdog.conf'
-  check "systemd-boot-update enabled" on_vm 'systemctl is-enabled -q systemd-boot-update'
+  check "GRUB on the ESP (+ removable path), reinstalled on grub upgrades" on_vm 'S test -f /efi/EFI/GRUB/grubx64.efi && S test -f /efi/EFI/BOOT/BOOTX64.EFI && S test -f /efi/grub/grub.cfg && test -f /etc/pacman.d/hooks/95-grub-update.hook && efibootmgr | grep -q GRUB'
   check "pipewire-alsa installed" on_vm 'pacman -Q pipewire-alsa'
   check "paccache.timer enabled" on_vm 'systemctl is-enabled -q paccache.timer'
   check "pacman cache empty after install" on_vm 'test -z "$(ls -A /var/cache/pacman/pkg)"'
   check "sudoers valid" on_vm 'S visudo -c'
   check "sshd: no passwords, no root" on_vm 'S /usr/bin/sshd -T | grep -qix "passwordauthentication no" && S /usr/bin/sshd -T | grep -qix "permitrootlogin no"'
   check "install log is 600 and complete" on_vm 'S bash -c "test \$(stat -c %a /var/log/arch-install.log) = 600 && tail -n 3 /var/log/arch-install.log | grep -q \"Installation complete\""'
+}
+
+# btrfs layout, snapper, scrub
+check_btrfs() {
+  check "root is btrfs subvol @ with zstd, rootflags on cmdline" on_vm 'test "$(findmnt -no FSTYPE /)" = btrfs && findmnt -no OPTIONS / | grep -q "compress=zstd:1" && findmnt -no OPTIONS / | grep -q "subvol=/@\(,\|$\)" && grep -q "rootflags=subvol=@" /proc/cmdline'
+  check "fstab mounts subvolumes by name (no subvolid)" on_vm '! grep -q subvolid= /etc/fstab && grep -q "subvol=/@home" /etc/fstab'
+  check "subvolumes mounted (@home @log @pkg @flatpak @snapshots)" on_vm 'for m in /home:@home /var/log:@log /var/cache/pacman/pkg:@pkg /var/lib/flatpak:@flatpak /.snapshots:@snapshots; do findmnt -no OPTIONS "${m%%:*}" | grep -q "subvol=/${m#*:}\(,\|$\)" || exit 1; done'
+  check "/boot is inside @ (kernel in snapshots), ESP on /efi" on_vm 'findmnt -no SOURCE -T /boot | grep -q "\[/@\]$" && test "$(findmnt -no FSTYPE /efi)" = vfat'
+  check "~/.cache is its own subvolume (out of home snapshots)" on_vm 'S btrfs subvolume show "$HOME/.cache" >/dev/null && test -O "$HOME/.cache"'
+  check "boot menu: recovery entry + snapshots (grub-btrfs), grub-btrfsd running" on_vm 'S grep -q "arch-recovery" /efi/grub/grub.cfg && S grep -q "fresh install" /efi/grub/grub-btrfs.cfg && systemctl is-active -q grub-btrfsd'
+  check "btrfs available at boot (built into the kernel or in the initramfs)" on_vm 'test "$(modinfo -n btrfs)" = "(builtin)" || S lsinitcpio /boot/initramfs-linux.img | grep -q "btrfs.ko"'
+  check "grub-btrfs-overlayfs hook in the initramfs" on_vm 'S lsinitcpio /boot/initramfs-linux.img | grep -q "grub-btrfs-overlayfs"'
+  check "snapper configs root + home, fresh-install baselines" on_vm 'S snapper list-configs | grep -q "^root " && S snapper list-configs | grep -q "^home " && S snapper -c root list | grep -q "fresh install" && snapper -c home list | grep -q "fresh install"'
+  check "snap-pac: pacman transaction makes a pre/post pair" on_vm 'S pacman -S --noconfirm tree >/dev/null && S pacman -Rns --noconfirm tree >/dev/null && test "$(S snapper -c root list | grep -c "tree")" -ge 2'
+  check "user restores a deleted home file from a snapshot (no sudo)" on_vm 'echo keep-me > ~/snaptest; n=$(snapper -c home create --print-number -d vm-test) && rm ~/snaptest && snapper -c home undochange "$n..0" "$HOME/snaptest" && grep -qx keep-me ~/snaptest'
+  check "snapper + scrub timers enabled" on_vm 'systemctl is-enabled -q snapper-timeline.timer snapper-cleanup.timer btrfs-scrub@-.timer'
+  check "scrub finds no errors" on_vm 'S btrfs scrub start -B / | grep -qi "no errors found"'
 }
 
 # lock, firewall, sysctl, unused services
@@ -405,15 +422,52 @@ while True:
   check "niri survives the hog" on_vm 'pgrep -x niri && systemctl --user is-active -q niri.service'
 }
 
-# recovery entry and emergency shell with root locked
-check_reboots() {
-  log "rebooting into the recovery entry (nomodeset)"
-  on_vm 'S bootctl set-oneshot arch-recovery.conf && (S systemctl reboot)' || true
+# one-shot GRUB entry (grubenv lives on the ESP, so GRUB can clear it after one boot)
+reboot_to() {
+  on_vm "S grub-reboot --boot-directory=/efi '$1' && (S systemctl reboot)" || true
   sleep 10
   wait_ssh "$TEST_USER" 240 || FAIL=1
+}
+plain_reboot() { on_vm '(S systemctl reboot)' || true; sleep 10; wait_ssh "$TEST_USER" 240 || FAIL=1; }
+
+# grub-btrfs's first snapshot entry, as a one-shot entry with id test-snap (grub-reboot does not
+# reliably walk into grub-btrfs's submenu, which is loaded with configfile)
+add_snapshot_test_entry() {
+  local b64
+  b64=$(on_vm 'S cat /efi/grub/grub-btrfs.cfg' | python3 -c '
+import base64, re, sys
+t = sys.stdin.read()
+m = re.search(r"^[ \t]*menuentry [^\n]*--class snapshots[^\n]*\{\n.*?^[ \t]*\}[ \t]*$", t, re.S | re.M)
+block = re.sub(r"menuentry\s+\x27[^\x27]*\x27", "menuentry \x27test snapshot\x27", m.group(0), count=1)
+block = re.sub(r"\$menuentry_id_option\s+\x27[^\x27]*\x27", "--id test-snap", block, count=1)
+print(base64.b64encode(("#!/bin/sh\ncat <<\x27EOF\x27\n" + block + "\nEOF\n").encode()).decode())')
+  on_vm "S sh -c 'echo $b64 | base64 -d > /etc/grub.d/17_test_snapshot && chmod 755 /etc/grub.d/17_test_snapshot && grub-mkconfig -o /efi/grub/grub.cfg >/dev/null 2>&1'"
+}
+
+# recovery entry, snapshot boot, rollback, emergency shell with root locked
+check_reboots() {
+  log "rebooting into the recovery entry (nomodeset)"
+  reboot_to arch-recovery
   check "recovery boots with nomodeset" on_vm 'grep -q nomodeset /proc/cmdline && systemctl is-system-running --wait | grep -qx running'
+  log "plain reboot: the one-shot entry must not stick"
+  plain_reboot
+  check "next boot is the default entry again" on_vm '! grep -q nomodeset /proc/cmdline && findmnt -no OPTIONS / | grep -q "subvol=/@\(,\|$\)"'
+
+  log "booting a snapshot entry generated by grub-btrfs"
+  if add_snapshot_test_entry; then reboot_to test-snap; else log "FAIL  could not add the snapshot test entry"; FAIL=1; fi
+  # only systemd-remount-fs may fail there: it cannot apply fstab's btrfs options to an overlay
+  check "snapshot boots (read-only + overlay), system up" on_vm 'test "$(findmnt -no FSTYPE /)" = overlay && grep -q "subvol=\"\?@snapshots/" /proc/cmdline && st=$(systemctl is-system-running --wait); { [ "$st" = running ] || [ "$st" = degraded ]; } && test -z "$(systemctl --failed --no-legend --plain | awk "{print \$1}" | grep -vx systemd-remount-fs.service)"'
+  plain_reboot
+
+  log "rollback-root: a snapshot becomes / from the next boot"
+  local n
+  n=$(on_vm 'S snapper -c root create --print-number -d rollback-test' | tr -dc 0-9)
+  on_vm "S touch /etc/after-snapshot && S rollback-root $n" >/dev/null || FAIL=1
+  plain_reboot
+  check "rollback-root: / is snapshot $n (later file gone), old / kept as @broken-*" on_vm 'test ! -e /etc/after-snapshot && S btrfs subvolume list / | grep -q "@broken-" && systemctl is-system-running --wait | grep -qx running'
+
   log "rebooting into emergency.target (locked root must still give a shell)"
-  on_vm 'S bash -c "sed -e \"s/^title.*/title emerg/\" -e \"/^options/s/\$/ systemd.unit=emergency.target/\" /boot/loader/entries/arch.conf > /boot/loader/entries/zz-emerg.conf && bootctl set-oneshot zz-emerg.conf && systemctl reboot"' || true
+  on_vm 'S sh -c "sed -e \"s/arch-recovery/test-emerg/\" -e \"s/recovery: nomodeset/test emergency/\" -e \"s/ nomodeset/ systemd.unit=emergency.target/\" /etc/grub.d/15_recovery_nomodeset > /etc/grub.d/16_test_emergency && chmod 755 /etc/grub.d/16_test_emergency && grub-mkconfig -o /efi/grub/grub.cfg >/dev/null 2>&1 && grub-reboot --boot-directory=/efi test-emerg && systemctl reboot"' || true
   local i
   for ((i=0; i<90; i+=3)); do grep -aqE "Press Enter for system maintenance|root account is locked" "$SERIAL_LOG" && break; sleep 3; done
   check "emergency shell reachable" grep -aq "Press Enter for system maintenance" "$SERIAL_LOG"
@@ -434,6 +488,7 @@ cmd_validate() { # boots the installed disk and checks the definition of done
   check_aur
   check_maintenance
   check_install_tuning
+  check_btrfs
   check_security
   check_journal
   check_oomd_kill
@@ -447,6 +502,7 @@ case "${1:-}" in
   install) cmd_install ;;
   boot) cmd_boot ;;
   validate) cmd_validate ;;
+  reboots) FAIL=0; cmd_boot; check_reboots; stop_vm; exit $FAIL ;;   # reboot checks only, on the installed disk
   all) cmd_install && cmd_validate ;;
   stop) stop_vm ;;
   ssh) shift; u=$1; shift; vm_ssh "$u" "$@" ;;
