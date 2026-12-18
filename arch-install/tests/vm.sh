@@ -20,6 +20,10 @@ SERIAL_LOG="$VMDIR/serial.log"
 PIDFILE="$VMDIR/qemu.pid"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 
+# Test user (letters/digits only: typed on the console through QEMU sendkey)
+TEST_USER=kaik
+TEST_PASS=teste123
+
 SSH_OPTS=(-i "$KEY" -p "$SSH_PORT" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
           -o LogLevel=ERROR -o ConnectTimeout=5 -o BatchMode=yes)
 
@@ -73,7 +77,15 @@ wait_ssh() { # user timeout
 }
 
 # The user's login shell is fish: send the command to bash over stdin so checks use bash syntax
-vm_ssh() { local user=$1; shift; ssh "${SSH_OPTS[@]}" "$user@127.0.0.1" 'exec bash -s' <<<"$*"; }
+# On the installed system the remote script also gets S, i.e. sudo with the test password.
+vm_ssh() {
+  local user=$1; shift
+  local prelude=""
+  [[ $user == root ]] || prelude="S() { printf '%s\\n' '$TEST_PASS' | sudo -S -p '' \"\$@\"; }"
+  ssh "${SSH_OPTS[@]}" "$user@127.0.0.1" 'exec bash -s' <<<"$prelude
+$*"
+}
+on_vm() { vm_ssh "$TEST_USER" "$@"; }
 
 monitor() { # HMP command
   python3 - "$MON" "$*" <<'PY'
@@ -139,7 +151,7 @@ cmd_install() {
     "$REPO/install.sh" root@127.0.0.1:/root/install.sh
   log "running install.sh --test"
   set +e
-  vm_ssh root "DISK=/dev/vda INSTALL_USER=kaik INSTALL_HOSTNAME=arch USER_PASSWORD=teste123 GIT_NAME=\"Test User\" GIT_EMAIL=test@example.com SSH_PUBKEY='$(cat "$KEY.pub")' bash /root/install.sh --test"
+  vm_ssh root "DISK=/dev/vda INSTALL_USER=$TEST_USER INSTALL_HOSTNAME=arch USER_PASSWORD=$TEST_PASS GIT_NAME=\"Test User\" GIT_EMAIL=test@example.com SSH_PUBKEY='$(cat "$KEY.pub")' bash /root/install.sh --test"
   local rc=$?
   set -e
   vm_ssh root "cat /root/install.log" > "$VMDIR/install.log" 2>/dev/null || true
@@ -153,42 +165,55 @@ cmd_boot() {
   stop_vm
   log "booting installed disk"
   qemu_run
-  wait_ssh kaik 240
-  log "installed system reachable over SSH (user kaik)"
+  wait_ssh "$TEST_USER" 240
+  log "installed system reachable over SSH (user $TEST_USER)"
 }
 
-cmd_validate() { # boots the installed disk and checks the definition of done
-  local out="$VMDIR/shots" fail=0
-  mkdir -p "$out"
-  cmd_boot
-  check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then log "OK    $d"; else log "FAIL  $d"; fail=1; fi; }
-  check "unattended boot / system running" vm_ssh kaik 'systemctl is-system-running --wait | grep -qx running'
+
+# ---------------------------------------------------------------- validation checks
+# check <description> <command...>: logs OK/FAIL, never aborts (FAIL is returned at the end)
+check() { local d=$1; shift; if "$@" >/dev/null 2>&1; then log "OK    $d"; else log "FAIL  $d"; FAIL=1; fi; }
+
+# boot, tty1 login, niri
+check_session() {
+  check "unattended boot / system running" on_vm 'systemctl is-system-running --wait | grep -qx running'
   log "logging in on tty1 via virtual keyboard"
-  type_text kaik; sleep 2; type_text teste123; sleep 12
-  screenshot "$out/validate-tty1.png"
-  check "tty1 login created a session" vm_ssh kaik 'loginctl list-sessions --no-legend | grep -q tty1'
-  check "niri.service active" vm_ssh kaik 'systemctl --user is-active -q niri.service'
-  check "niri process" vm_ssh kaik 'pgrep -x niri'
-  check "xwayland-satellite (X11 :0)" vm_ssh kaik 'test -S /tmp/.X11-unix/X0'
+  type_text "$TEST_USER"; sleep 2; type_text "$TEST_PASS"; sleep 12
+  screenshot "$VMDIR/shots/validate-tty1.png"
+  check "tty1 login created a session" on_vm 'loginctl list-sessions --no-legend | grep -q tty1'
+  check "niri.service active" on_vm 'systemctl --user is-active -q niri.service'
+  check "niri process" on_vm 'pgrep -x niri'
+  check "xwayland-satellite (X11 :0)" on_vm 'test -S /tmp/.X11-unix/X0'
+}
+
+# pipewire stack
+check_audio() {
   # pipewire is socket-activated: a client (wpctl) starts the service, like Discord would
-  check "socket activates pipewire (wpctl client)" vm_ssh kaik 'wpctl status'
+  check "socket activates pipewire (wpctl client)" on_vm 'wpctl status'
   sleep 3
-  check "pipewire active" vm_ssh kaik 'systemctl --user is-active -q pipewire.service'
-  check "wireplumber active" vm_ssh kaik 'systemctl --user is-active -q wireplumber.service'
-  check "pipewire-pulse active" vm_ssh kaik 'systemctl --user is-active -q pipewire-pulse.socket'
-  check "audio sink detected" vm_ssh kaik 'wpctl status | grep -A3 Sinks | grep -q "\["'
-  check "no rtkit errors" vm_ssh kaik '! journalctl -b --no-pager | grep -q "RTKit error"'
-  check "locale en_US + us keyboard (console, X11)" vm_ssh kaik 'localectl | grep -q "LANG=en_US.UTF-8" && localectl | grep -q "VC Keymap: us" && localectl | grep -q "X11 Layout: us"'
-  check "niri xkb layout us" vm_ssh kaik 'grep -q "layout \"us\"" ~/.config/niri/config.kdl'
-  check "git + base-devel installed" vm_ssh kaik 'pacman -Q git base-devel && command -v makepkg gcc make'
-  check "git identity configured" vm_ssh kaik 'test "$(git config --global user.name)" = "Test User" && test "$(git config --global user.email)" = test@example.com && test "$(git config --global init.defaultBranch)" = main'
-  check "login shell is fish" vm_ssh kaik 'test "$(getent passwd kaik | cut -d: -f7)" = /usr/bin/fish && grep -qx /usr/bin/fish /etc/shells'
-  check "fish config loads clean (z, fzf, eza/bat aliases)" vm_ssh kaik 'out=$(fish -i -c "functions -q z zi ls ll cat fzf_key_bindings; and echo ok" 2>&1) && test "$out" = ok'
-  check "fish prompt shows git branch" vm_ssh kaik 'mkdir -p /tmp/g && cd /tmp/g && git init -q && fish -i -c "fish_prompt" 2>/dev/null | grep -q main'
-  check "mise installed and activated in fish" vm_ssh kaik 'mise --version && test "$(fish -i -c "echo \$MISE_SHELL" 2>/dev/null)" = fish'
-  check "eza, bat, fzf, zoxide installed" vm_ssh kaik 'pacman -Q fish fzf zoxide eza bat'
-  # push-to-talk: only Discord's mic stream is gated by BTN_SIDE (virtio mouse); fake apps via pw-record
-  vm_ssh kaik 'cat > /tmp/mute_of <<"EOS"
+  check "pipewire active" on_vm 'systemctl --user is-active -q pipewire.service'
+  check "wireplumber active" on_vm 'systemctl --user is-active -q wireplumber.service'
+  check "pipewire-pulse active" on_vm 'systemctl --user is-active -q pipewire-pulse.socket'
+  check "audio sink detected" on_vm 'wpctl status | grep -A3 Sinks | grep -q "\["'
+  check "no rtkit errors" on_vm '! journalctl -b --no-pager | grep -q "RTKit error"'
+}
+
+# locale, git, fish, mise
+check_shell_dev() {
+  check "locale en_US + us keyboard (console, X11)" on_vm 'localectl | grep -q "LANG=en_US.UTF-8" && localectl | grep -q "VC Keymap: us" && localectl | grep -q "X11 Layout: us"'
+  check "niri xkb layout us" on_vm 'grep -q "layout \"us\"" ~/.config/niri/config.kdl'
+  check "git + base-devel installed" on_vm 'pacman -Q git base-devel && command -v makepkg gcc make'
+  check "git identity configured" on_vm 'test "$(git config --global user.name)" = "Test User" && test "$(git config --global user.email)" = test@example.com && test "$(git config --global init.defaultBranch)" = main'
+  check "login shell is fish" on_vm 'test "$(getent passwd "$USER" | cut -d: -f7)" = /usr/bin/fish && grep -qx /usr/bin/fish /etc/shells'
+  check "fish config loads clean (z, fzf, eza/bat aliases)" on_vm 'out=$(fish -i -c "functions -q z zi ls ll cat fzf_key_bindings; and echo ok" 2>&1) && test "$out" = ok'
+  check "fish prompt shows git branch" on_vm 'mkdir -p /tmp/g && cd /tmp/g && git init -q && fish -i -c "fish_prompt" 2>/dev/null | grep -q main'
+  check "mise installed and activated in fish" on_vm 'mise --version && test "$(fish -i -c "echo \$MISE_SHELL" 2>/dev/null)" = fish'
+  check "eza, bat, fzf, zoxide installed" on_vm 'pacman -Q fish fzf zoxide eza bat'
+}
+
+# only Discord's mic stream is gated by BTN_SIDE (virtio mouse); fake apps via pw-record
+check_push_to_talk() {
+  on_vm 'cat > /tmp/mute_of <<"EOS"
 #!/bin/bash
 # prints MUTED/LIVE for the mic stream of application.name=$1
 id=$(pw-dump | python3 -c "import json,sys
@@ -202,99 +227,143 @@ chmod +x /tmp/mute_of
 setsid -f pw-record -P "{ application.name = \"Discord\" application.process.binary = \"Discord\" }" /tmp/discord.wav >/dev/null 2>&1
 setsid -f pw-record -P "{ application.name = \"Google Chrome\" application.process.binary = \"chrome\" }" /tmp/meet.wav >/dev/null 2>&1
 sleep 2'
-  check "ptt.service active" vm_ssh kaik 'systemctl --user is-active -q ptt.service'
-  check "ptt watching a mouse" vm_ssh kaik 'journalctl --user -u ptt -b --no-pager | grep -q watching'
-  check "Discord mic muted at rest" vm_ssh kaik 'test "$(/tmp/mute_of Discord)" = MUTED'
-  check "Meet (Chrome) mic NOT muted" vm_ssh kaik 'test "$(/tmp/mute_of "Google Chrome")" = LIVE'
-  check "system mic NOT muted" vm_ssh kaik '! wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -q MUTED'
+  check "ptt.service active" on_vm 'systemctl --user is-active -q ptt.service'
+  check "ptt watching a mouse" on_vm 'journalctl --user -u ptt -b --no-pager | grep -q watching'
+  check "Discord mic muted at rest" on_vm 'test "$(/tmp/mute_of Discord)" = MUTED'
+  check "Meet (Chrome) mic NOT muted" on_vm 'test "$(/tmp/mute_of "Google Chrome")" = LIVE'
+  check "system mic NOT muted" on_vm '! wpctl get-volume @DEFAULT_AUDIO_SOURCE@ | grep -q MUTED'
   ( press_side 4 >/dev/null 2>&1 & )
   sleep 2
-  check "Discord mic live while side button held" vm_ssh kaik 'test "$(/tmp/mute_of Discord)" = LIVE'
+  check "Discord mic live while side button held" on_vm 'test "$(/tmp/mute_of Discord)" = LIVE'
   sleep 4
-  check "Discord mic muted again after release" vm_ssh kaik 'test "$(/tmp/mute_of Discord)" = MUTED'
-  check "Meet still live after PTT use" vm_ssh kaik 'test "$(/tmp/mute_of "Google Chrome")" = LIVE'
-  check "ptt-toggle pauses (Discord mic on)" vm_ssh kaik 'ptt-toggle >/dev/null; sleep 2; test "$(/tmp/mute_of Discord)" = LIVE'
+  check "Discord mic muted again after release" on_vm 'test "$(/tmp/mute_of Discord)" = MUTED'
+  check "Meet still live after PTT use" on_vm 'test "$(/tmp/mute_of "Google Chrome")" = LIVE'
+  check "ptt-toggle pauses (Discord mic on)" on_vm 'ptt-toggle >/dev/null; sleep 2; test "$(/tmp/mute_of Discord)" = LIVE'
   press_side 0.5 >/dev/null 2>&1; sleep 1
-  check "paused: button does not mute Discord" vm_ssh kaik 'test "$(/tmp/mute_of Discord)" = LIVE'
-  check "ptt-toggle resumes (Discord muted)" vm_ssh kaik 'ptt-toggle >/dev/null; sleep 2; test "$(/tmp/mute_of Discord)" = MUTED'
-  vm_ssh kaik 'pkill -x pw-record' || true
-  check "keyboards not readable by user" vm_ssh kaik 'for d in /dev/input/by-path/*kbd*; do test -r "$(readlink -f "$d")" && exit 1; done; true'
-  check "niri config: MouseBack swallowed + toggle bind, owned by user" vm_ssh kaik 'grep -q "MouseBack { spawn \"true\"; }" ~/.config/niri/config.kdl && grep -q "Mod+Shift+M.*ptt-toggle" ~/.config/niri/config.kdl && test -O ~/.config/niri/config.kdl'
-  # waybar, dark theme
-  check "waybar running (started by niri)" vm_ssh kaik 'pgrep -x waybar'
-  check "waybar config is valid JSON" vm_ssh kaik 'python3 -c "import json;json.load(open(\"$HOME/.config/waybar/config.jsonc\"))"'
-  check "dark theme: gsettings prefer-dark + Adwaita-dark" vm_ssh kaik 'gsettings get org.gnome.desktop.interface color-scheme | grep -q prefer-dark && gsettings get org.gnome.desktop.interface gtk-theme | grep -q Adwaita-dark'
-  check "dark theme: portal reports color-scheme=dark to apps" vm_ssh kaik 'busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme | grep -qx "v u 1"'
-  check "dark theme: Qt uses gtk3 platform theme" vm_ssh kaik 'systemctl --user show-environment | grep -qx QT_QPA_PLATFORMTHEME=gtk3'
-  # AUR: paru + Ladybird
-  check "paru installed" vm_ssh kaik 'paru --version'
-  check "ladybird installed + default browser" vm_ssh kaik 'pacman -Q ladybird-bin qt6-wayland ffmpeg && grep -q "x-scheme-handler/https=.*\.desktop" ~/.config/mimeapps.list && test -e "/usr/share/applications/$(sed -n "s/^x-scheme-handler\/https=//p" ~/.config/mimeapps.list)"'
-  check "temporary AUR sudo rule removed" vm_ssh kaik 'echo teste123 | sudo -S -p "" test ! -e /etc/sudoers.d/99-install-aur'
-  # reflector, oomd
-  check "reflector.timer enabled" vm_ssh kaik 'systemctl is-enabled -q reflector.timer && systemctl is-active -q reflector.timer'
-  check "reflector.service refreshes the mirrorlist" vm_ssh kaik 'echo teste123 | sudo -S -p "" timeout 180 systemctl start reflector.service && grep -q "generated by Reflector" /etc/pacman.d/mirrorlist && grep -q "^Server = https" /etc/pacman.d/mirrorlist'
-  check "systemd-oomd active, watching swap + user sessions" vm_ssh kaik 'systemctl is-active -q systemd-oomd && oomctl | grep -A3 "Swap Monitored CGroups" | grep -q "Path: /" && oomctl | grep -A6 "Memory Pressure Monitored CGroups" | grep -q "user@1000.service"'
-  check "zram active" vm_ssh kaik 'swapon --show | grep -q zram0'
-  check "no failed units" vm_ssh kaik 'test -z "$(systemctl --failed --no-legend)"'
-  # optimizations
+  check "paused: button does not mute Discord" on_vm 'test "$(/tmp/mute_of Discord)" = LIVE'
+  check "ptt-toggle resumes (Discord muted)" on_vm 'ptt-toggle >/dev/null; sleep 2; test "$(/tmp/mute_of Discord)" = MUTED'
+  on_vm 'pkill -x pw-record' || true
+  check "keyboards not readable by user" on_vm 'for d in /dev/input/by-path/*kbd*; do test -r "$(readlink -f "$d")" && exit 1; done; true'
+  check "niri config: MouseBack swallowed + toggle bind, owned by user" on_vm 'grep -q "MouseBack { spawn \"true\"; }" ~/.config/niri/config.kdl && grep -q "Mod+Shift+M.*ptt-toggle" ~/.config/niri/config.kdl && test -O ~/.config/niri/config.kdl'
+}
+
+# waybar and dark theme
+check_desktop() {
+  check "waybar running (started by niri)" on_vm 'pgrep -x waybar'
+  check "waybar config is valid JSON" on_vm 'python3 -c "import json;json.load(open(\"$HOME/.config/waybar/config.jsonc\"))"'
+  check "dark theme: gsettings prefer-dark + Adwaita-dark" on_vm 'gsettings get org.gnome.desktop.interface color-scheme | grep -q prefer-dark && gsettings get org.gnome.desktop.interface gtk-theme | grep -q Adwaita-dark'
+  check "dark theme: portal reports color-scheme=dark to apps" on_vm 'busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme | grep -qx "v u 1"'
+  check "dark theme: Qt uses gtk3 platform theme" on_vm 'systemctl --user show-environment | grep -qx QT_QPA_PLATFORMTHEME=gtk3'
+}
+
+# paru + Ladybird
+check_aur() {
+  check "paru installed" on_vm 'paru --version'
+  check "ladybird installed + default browser" on_vm 'pacman -Q ladybird-bin qt6-wayland ffmpeg && grep -q "x-scheme-handler/https=.*\.desktop" ~/.config/mimeapps.list && test -e "/usr/share/applications/$(sed -n "s/^x-scheme-handler\/https=//p" ~/.config/mimeapps.list)"'
+  check "temporary AUR sudo rule removed" on_vm 'S test ! -e /etc/sudoers.d/99-install-aur'
+}
+
+# reflector, oomd policy, zram, units
+check_maintenance() {
+  check "reflector.timer enabled" on_vm 'systemctl is-enabled -q reflector.timer && systemctl is-active -q reflector.timer'
+  check "reflector.service refreshes the mirrorlist" on_vm 'S timeout 180 systemctl start reflector.service && grep -q "generated by Reflector" /etc/pacman.d/mirrorlist && grep -q "^Server = https" /etc/pacman.d/mirrorlist'
+  check "systemd-oomd active, watching swap + user sessions" on_vm 'systemctl is-active -q systemd-oomd && oomctl | grep -A3 "Swap Monitored CGroups" | grep -q "Path: /" && oomctl | grep -A6 "Memory Pressure Monitored CGroups" | grep -q "user@$(id -u).service"'
+  check "zram active" on_vm 'swapon --show | grep -q zram0'
+  check "no failed units" on_vm 'test -z "$(systemctl --failed --no-legend)"'
+}
+
+# what install.sh optimized
+check_install_tuning() {
   check "initramfs built only once" test "$(grep -ac 'Creating .*initcpio image' "$VMDIR/install.log")" -eq 1
   check "no sd-vconsole warning during install" bash -c "! grep -aq 'vconsole.conf\" not found' '$VMDIR/install.log'"
-  check "no fallback image" vm_ssh kaik 'echo teste123 | sudo -S -p "" test ! -e /boot/initramfs-linux-fallback.img'
-  check "amdgpu in initramfs" vm_ssh kaik 'echo teste123 | sudo -S -p "" lsinitcpio /boot/initramfs-linux.img | grep -q amdgpu.ko'
-  check "lean firmware (no linux-firmware meta)" vm_ssh kaik '! pacman -Q linux-firmware && pacman -Q linux-firmware-amdgpu'
-  check "nowatchdog on cmdline" vm_ssh kaik 'grep -q nowatchdog /proc/cmdline'
-  check "sp5100_tco blacklisted" vm_ssh kaik 'test -f /etc/modprobe.d/blacklist-watchdog.conf'
-  check "systemd-boot-update enabled" vm_ssh kaik 'systemctl is-enabled -q systemd-boot-update'
-  check "pipewire-alsa installed" vm_ssh kaik 'pacman -Q pipewire-alsa'
-  check "paccache.timer enabled" vm_ssh kaik 'systemctl is-enabled -q paccache.timer'
-  check "pacman cache empty after install" vm_ssh kaik 'test -z "$(ls -A /var/cache/pacman/pkg)"'
-  check "sudoers valid" vm_ssh kaik 'echo teste123 | sudo -S -p "" visudo -c'
-  check "sshd: no passwords, no root" vm_ssh kaik 'echo teste123 | sudo -S -p "" /usr/bin/sshd -T | grep -qix "passwordauthentication no" && echo teste123 | sudo -S -p "" /usr/bin/sshd -T | grep -qix "permitrootlogin no"'
-  check "install log is 600 and complete" vm_ssh kaik 'echo teste123 | sudo -S -p "" bash -c "test \$(stat -c %a /var/log/arch-install.log) = 600 && grep -q \"Installation complete\" /var/log/arch-install.log"'
-  # security
-  check "swayidle running in session" vm_ssh kaik 'pgrep -x swayidle'
-  check "swaylock PAM file present" vm_ssh kaik 'test -f /etc/pam.d/swaylock'
-  check "Super+Alt+L bind -> swaylock" vm_ssh kaik 'grep -q "Super+Alt+L.*spawn \"swaylock\" \"-f\"" ~/.config/niri/config.kdl'
-  check "nftables loaded with policy drop" vm_ssh kaik 'systemctl is-enabled -q nftables && test "$(systemctl show -P Result nftables)" = success && echo teste123 | sudo -S -p "" nft list chain inet filter input | grep -q "policy drop"'
-  check "outbound network ok with firewall (https + pacman)" vm_ssh kaik 'curl -fsS --max-time 15 -o /dev/null https://archlinux.org && echo teste123 | sudo -S -p "" pacman -Sy >/dev/null'
-  vm_ssh kaik 'nohup python3 -m http.server 8080 >/dev/null 2>&1 & sleep 1; curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8080' >/dev/null 2>&1 || true
-  check "port 8080 open locally (control)" vm_ssh kaik 'curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8080'
+  check "no fallback image" on_vm 'S test ! -e /boot/initramfs-linux-fallback.img'
+  check "amdgpu in initramfs" on_vm 'S lsinitcpio /boot/initramfs-linux.img | grep -q amdgpu.ko'
+  check "lean firmware (no linux-firmware meta)" on_vm '! pacman -Q linux-firmware && pacman -Q linux-firmware-amdgpu'
+  check "nowatchdog on cmdline" on_vm 'grep -q nowatchdog /proc/cmdline'
+  check "sp5100_tco blacklisted" on_vm 'test -f /etc/modprobe.d/blacklist-watchdog.conf'
+  check "systemd-boot-update enabled" on_vm 'systemctl is-enabled -q systemd-boot-update'
+  check "pipewire-alsa installed" on_vm 'pacman -Q pipewire-alsa'
+  check "paccache.timer enabled" on_vm 'systemctl is-enabled -q paccache.timer'
+  check "pacman cache empty after install" on_vm 'test -z "$(ls -A /var/cache/pacman/pkg)"'
+  check "sudoers valid" on_vm 'S visudo -c'
+  check "sshd: no passwords, no root" on_vm 'S /usr/bin/sshd -T | grep -qix "passwordauthentication no" && S /usr/bin/sshd -T | grep -qix "permitrootlogin no"'
+  check "install log is 600 and complete" on_vm 'S bash -c "test \$(stat -c %a /var/log/arch-install.log) = 600 && grep -q \"Installation complete\" /var/log/arch-install.log"'
+}
+
+# lock, firewall, sysctl, unused services
+check_security() {
+  check "swayidle running in session" on_vm 'pgrep -x swayidle'
+  check "swaylock PAM file present" on_vm 'test -f /etc/pam.d/swaylock'
+  check "Super+Alt+L bind -> swaylock" on_vm 'grep -q "Super+Alt+L.*spawn \"swaylock\" \"-f\"" ~/.config/niri/config.kdl'
+  check "nftables loaded with policy drop" on_vm 'systemctl is-enabled -q nftables && test "$(systemctl show -P Result nftables)" = success && S nft list chain inet filter input | grep -q "policy drop"'
+  check "outbound network ok with firewall (https + pacman)" on_vm 'curl -fsS --max-time 15 -o /dev/null https://archlinux.org && S pacman -Sy >/dev/null'
+  on_vm 'nohup python3 -m http.server 8080 >/dev/null 2>&1 & sleep 1; curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8080' >/dev/null 2>&1 || true
+  check "port 8080 open locally (control)" on_vm 'curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8080'
   check "port 8080 blocked from outside" bash -c '! curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:2280'
-  vm_ssh kaik 'pkill -f "http.server 8080"' || true
-  check "sysctl kptr_restrict=2 and kexec off" vm_ssh kaik 'test "$(sysctl -n kernel.kptr_restrict)" = 2 && test "$(sysctl -n kernel.kexec_load_disabled)" = 1 && test "$(sysctl -n net.ipv4.conf.all.accept_redirects)" = 0'
-  check "ksu without setuid" vm_ssh kaik 'test ! -u /usr/bin/ksu'
-  check "localsearch masked" vm_ssh kaik 'test "$(systemctl --user is-enabled localsearch-3.service)" = masked'
-  check "localsearch not running" vm_ssh kaik '! pgrep -x localsearch-3'
-  check "gtk portal present (gnome dependency)" vm_ssh kaik 'pacman -Q xdg-desktop-portal-gtk'
+  on_vm 'pkill -f "http.server 8080"' || true
+  check "sysctl kptr_restrict=2 and kexec off" on_vm 'test "$(sysctl -n kernel.kptr_restrict)" = 2 && test "$(sysctl -n kernel.kexec_load_disabled)" = 1 && test "$(sysctl -n net.ipv4.conf.all.accept_redirects)" = 0'
+  check "ksu without setuid" on_vm 'test ! -u /usr/bin/ksu'
+  check "localsearch masked" on_vm 'test "$(systemctl --user is-enabled localsearch-3.service)" = masked'
+  check "localsearch not running" on_vm '! pgrep -x localsearch-3'
+  check "gtk portal present (gnome dependency)" on_vm 'pacman -Q xdg-desktop-portal-gtk'
+}
+
+# no errors beyond the known VM ones
+check_journal() {
   log "journalctl -p 3 -b:"
-  vm_ssh kaik 'journalctl -p 3 -b --no-pager' | tee "$VMDIR/journal-p3.txt"
+  on_vm 'journalctl -p 3 -b --no-pager' | tee "$VMDIR/journal-p3.txt"
   if grep -v -e '^-- ' -e 'TDX not supported' "$VMDIR/journal-p3.txt" | grep -q .; then
-    log "FAIL  journal has errors beyond the known VM ones"; fail=1
+    log "FAIL  journal has errors beyond the known VM ones"; FAIL=1
   else log "OK    journal without relevant errors"; fi
-  # oomd: a leaking app (compressible data, ~100 MB/s, like real heaps) fills RAM + zram;
-  # oomd must kill it before the kernel OOM killer, and niri must survive
-  vm_ssh kaik 'systemd-run --user --unit=hog -q python3 -c "
+}
+
+# a leaking app (compressible data, ~100 MB/s, like real heaps) fills RAM + zram;
+# oomd must kill it before the kernel OOM killer, and niri must survive
+check_oomd_kill() {
+  on_vm 'systemd-run --user --unit=hog -q python3 -c "
 import os, time
 a = []
 while True:
     a.append(os.urandom(8 << 20) + bytes(24 << 20))
     time.sleep(0.3)
 "' || true
-  check "oomd kills a memory hog" vm_ssh kaik 'for i in $(seq 1 90); do systemctl --user is-active -q hog || break; sleep 2; done; ! systemctl --user is-active -q hog && journalctl -b -u systemd-oomd --no-pager | grep -q "hog.service"'
-  check "niri survives the hog" vm_ssh kaik 'pgrep -x niri && systemctl --user is-active -q niri.service'
+  check "oomd kills a memory hog" on_vm 'for i in $(seq 1 90); do systemctl --user is-active -q hog || break; sleep 2; done; ! systemctl --user is-active -q hog && journalctl -b -u systemd-oomd --no-pager | grep -q "hog.service"'
+  check "niri survives the hog" on_vm 'pgrep -x niri && systemctl --user is-active -q niri.service'
+}
+
+# recovery entry and emergency shell with root locked
+check_reboots() {
   log "rebooting into the recovery entry (nomodeset)"
-  vm_ssh kaik 'echo teste123 | sudo -S -p "" bootctl set-oneshot arch-recovery.conf && (echo teste123 | sudo -S -p "" systemctl reboot)' || true
+  on_vm 'S bootctl set-oneshot arch-recovery.conf && (S systemctl reboot)' || true
   sleep 10
-  wait_ssh kaik 240 || fail=1
-  check "recovery boots with nomodeset" vm_ssh kaik 'grep -q nomodeset /proc/cmdline && systemctl is-system-running --wait | grep -qx running'
+  wait_ssh "$TEST_USER" 240 || FAIL=1
+  check "recovery boots with nomodeset" on_vm 'grep -q nomodeset /proc/cmdline && systemctl is-system-running --wait | grep -qx running'
   log "rebooting into emergency.target (locked root must still give a shell)"
-  vm_ssh kaik 'echo teste123 | sudo -S -p "" bash -c "sed -e \"s/^title.*/title emerg/\" -e \"/^options/s/\$/ systemd.unit=emergency.target/\" /boot/loader/entries/arch.conf > /boot/loader/entries/zz-emerg.conf && bootctl set-oneshot zz-emerg.conf && systemctl reboot"' || true
+  on_vm 'S bash -c "sed -e \"s/^title.*/title emerg/\" -e \"/^options/s/\$/ systemd.unit=emergency.target/\" /boot/loader/entries/arch.conf > /boot/loader/entries/zz-emerg.conf && bootctl set-oneshot zz-emerg.conf && systemctl reboot"' || true
   local i
   for ((i=0; i<90; i+=3)); do grep -aqE "Press Enter for system maintenance|root account is locked" "$SERIAL_LOG" && break; sleep 3; done
   check "emergency shell reachable" grep -aq "Press Enter for system maintenance" "$SERIAL_LOG"
   check "no 'root account is locked'" bash -c "! grep -aq 'root account is locked' '$SERIAL_LOG'"
+}
+
+cmd_validate() { # boots the installed disk and checks the definition of done
+  FAIL=0
+  mkdir -p "$VMDIR/shots"
+  cmd_boot
+  check_session
+  check_audio
+  check_shell_dev
+  check_push_to_talk
+  check_desktop
+  check_aur
+  check_maintenance
+  check_install_tuning
+  check_security
+  check_journal
+  check_oomd_kill
+  check_reboots
   stop_vm
-  return $fail
+  return $FAIL
 }
 
 case "${1:-}" in
