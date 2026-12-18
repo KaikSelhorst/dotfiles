@@ -217,6 +217,9 @@ check_shell_dev() {
   check "fish prompt shows git branch" on_vm 'mkdir -p /tmp/g && cd /tmp/g && git init -q && fish -i -c "fish_prompt" 2>/dev/null | grep -q main'
   check "mise installed and activated in fish" on_vm 'mise --version && test "$(fish -i -c "echo \$MISE_SHELL" 2>/dev/null)" = fish'
   check "eza, bat, fzf, zoxide installed" on_vm 'pacman -Q fish fzf zoxide eza bat'
+  check "EDITOR=nano in the login env, git uses it" on_vm 'test "$EDITOR" = nano && test "$VISUAL" = nano && test "$(git var GIT_EDITOR)" = nano'
+  check "sudo default editor is nano (visudo/sudoedit)" on_vm 'S sudo -l | grep -q "editor=/usr/bin/nano"'
+  check "man + less work (MANPAGER via bat)" on_vm 'pacman -Q less man-db man-pages && man -w ls && echo x | less -F >/dev/null'
 }
 
 # only Discord's mic stream is gated by BTN_SIDE (virtio mouse); fake apps via pw-record

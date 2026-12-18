@@ -46,7 +46,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Browser | **Ladybird** (`ladybird-bin` from the AUR: the official signed build, alpha), default browser; `qt6-wayland`, `ffmpeg` for video |
 | Lock | swaylock + swayidle: locks after 10 min, turns monitors off after 15 min, locks before suspend; `Super+Alt+L` locks immediately |
 | Audio | pipewire, pipewire-pulse, pipewire-alsa, wireplumber, rtkit (realtime priority); push-to-talk for Discord on the mouse side button (`ptt.service`) |
-| Apps | foot, fuzzel, nano, DejaVu font |
+| Apps | foot, fuzzel, nano (default `EDITOR`, also for `visudo`/`sudoedit`), less, man-db + man-pages, DejaVu font |
 | Development | `git` (identity from the prompts, `init.defaultBranch=main`), `base-devel` (gcc, make, fakeroot… for `makepkg`/AUR), `paru` (AUR helper: `paru -S <pkg>`, `paru` alone updates everything) |
 | Shell | `fish` (login shell, own prompt with git branch), `fzf`, `zoxide`, `eza`, `bat` |
 | Runtimes | `mise`, activated in fish (no runtime preinstalled) |

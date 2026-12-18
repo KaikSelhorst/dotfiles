@@ -27,6 +27,8 @@ SSH_PUBKEY="${SSH_PUBKEY:-}"
 PACKAGES=(
   # base
   base linux amd-ucode sudo nano
+  # pager and manual pages (base has neither; git, journalctl, bat and man use less)
+  less man-db man-pages
   # firmware for the target hardware only (the linux-firmware meta-package pulls ~420 MiB):
   # amd = CPU/platform, amdgpu = RX 9070 XT, realtek = B550 onboard network
   linux-firmware-amd linux-firmware-amdgpu linux-firmware-realtek
@@ -475,6 +477,13 @@ create_user() {
   echo '%wheel ALL=(ALL:ALL) ALL' > /mnt/etc/sudoers.d/10-wheel
   chmod 0440 /mnt/etc/sudoers.d/10-wheel
   chroot_run "visudo -cf /etc/sudoers.d/10-wheel"
+  # No vi is installed: without a default editor visudo/sudoedit and `git commit` fail.
+  # pam_env reads /etc/environment for every login (tty, ssh, niri session); sudo resets the
+  # environment, so it gets its own default.
+  printf 'EDITOR=nano\nVISUAL=nano\n' >> /mnt/etc/environment
+  echo 'Defaults editor=/usr/bin/nano' > /mnt/etc/sudoers.d/05-editor
+  chmod 0440 /mnt/etc/sudoers.d/05-editor
+  chroot_run "visudo -cf /etc/sudoers.d/05-editor"
   chroot_run "passwd -l root"   # root locked; administration via sudo
   # With root locked, sulogin would refuse the emergency shell (boot stuck with no shell).
   # Unencrypted disk: physical access is already full access, so allowing it costs no security.
@@ -993,7 +1002,7 @@ finish() {
 # ---------------------------------------------------------------- main
 main() {
   parse_args "$@"
-  exec 3>&1 4>&2 > >(tee -a "$LOG") 2>&1
+  exec 3>&1 4>&2 > >(tee "$LOG") 2>&1   # one log per run, no leftovers
   TEE_PID=$!
 
   preflight_checks
