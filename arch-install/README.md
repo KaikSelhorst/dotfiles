@@ -31,23 +31,31 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 |---|---|
 | Boot | UEFI, GPT, systemd-boot, `linux` kernel |
 | Disk | 1 GiB ESP (FAT32) + ext4 root with `noatime`; `fstrim.timer` |
-| Memory | zram (½ of RAM, zstd), zswap off, ArchWiki sysctl tuning; no disk swap |
+| Memory | zram (½ of RAM, zstd), zswap off, ArchWiki sysctl tuning; no disk swap; `systemd-oomd` kills a runaway app before the desktop freezes (never niri) |
 | CPU | `amd-ucode` (embedded in the initramfs), `amd_pstate=active`, `nowatchdog` + `sp5100_tco` blacklisted |
 | GPU | `mesa`, `vulkan-radeon`, `amdgpu` forced into the initramfs (early KMS) |
 | Firmware | only `linux-firmware-amd`, `-amdgpu`, `-realtek` (37 MiB instead of ~420 MiB) |
 | Initramfs | built once, default image only (no fallback) |
 | Session | niri, xwayland-satellite, gnome portal (+ gtk as a dependency), polkit |
+| Bar | `waybar`: workspaces, window title, clock, `PTT` state (click toggles), volume (click mutes, scroll changes), network, CPU, RAM, tray. Config in `~/.config/waybar/` |
+| Theme | dark by default: GTK 3 `Adwaita-dark`, `color-scheme=prefer-dark` for GTK 4 and portal-aware apps (browsers, Electron), Qt via the gtk3 platform theme. Back to light: `gsettings set org.gnome.desktop.interface color-scheme default` |
+| Browser | **Ladybird** (`ladybird-bin` from the AUR: the official signed build, alpha), default browser; `qt6-wayland`, `ffmpeg` for video |
 | Lock | swaylock + swayidle: locks after 10 min, turns monitors off after 15 min, locks before suspend; `Super+Alt+L` locks immediately |
 | Audio | pipewire, pipewire-pulse, pipewire-alsa, wireplumber, rtkit (realtime priority); push-to-talk for Discord on the mouse side button (`ptt.service`) |
 | Apps | foot, fuzzel, nano, DejaVu font |
-| Development | `git` (identity from the prompts, `init.defaultBranch=main`), `base-devel` (gcc, make, fakeroot… for `makepkg`/AUR) |
+| Development | `git` (identity from the prompts, `init.defaultBranch=main`), `base-devel` (gcc, make, fakeroot… for `makepkg`/AUR), `paru` (AUR helper: `paru -S <pkg>`, `paru` alone updates everything) |
 | Shell | `fish` (login shell, own prompt with git branch), `fzf`, `zoxide`, `eza`, `bat` |
 | Runtimes | `mise`, activated in fish (no runtime preinstalled) |
-| Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `systemd-boot-update` |
+| Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `systemd-boot-update`, `reflector.timer` (refreshes the Brazilian mirrorlist weekly, `/etc/xdg/reflector/reflector.conf`) |
 | Network | NetworkManager (`nmtui` for Wi-Fi) |
 | Locale | America/Porto_Velho, en_US.UTF-8, `us` keyboard (console, niri and XWayland) |
 
 Root is locked; administration via `sudo` (`wheel` group).
+
+**Ladybird is alpha.** Many sites work, but complex web apps (Google Meet, Discord web) may
+break or lack features such as WebRTC. If one does not work, install a second browser for it,
+e.g. `sudo pacman -S firefox`. The AUR step needs internet at install time; if the AUR is down
+the install still finishes and prints what to run later (`paru -S ladybird-bin`).
 
 ## Shell (fish)
 
