@@ -281,7 +281,8 @@ spawn-at-startup "wallpaper"
 
 hotkey-overlay {
     // Uncomment this line to disable the "Important Hotkeys" pop-up at startup.
-    // skip-at-startup
+    // arch-install: not at every login; Mod+Shift+/ still shows it
+    skip-at-startup
 }
 
 // Uncomment this line to ask the clients to omit their client-side decorations if possible.
@@ -289,7 +290,9 @@ hotkey-overlay {
 // Additionally, clients will be informed that they are tiled, removing some client-side rounded corners.
 // This option will also fix border/focus ring drawing behind some semitransparent windows.
 // After enabling or disabling this, you need to restart the apps for this to take effect.
-// prefer-no-csd
+// arch-install: apps drop their own title bars (foot's white one, Discord's buttons); niri
+// draws only its border. Close: Mod+Q, maximize: Mod+F, move: Mod+drag.
+prefer-no-csd
 
 // You can change the path where screenshots are saved.
 // A ~ at the front will be expanded to the home directory.
