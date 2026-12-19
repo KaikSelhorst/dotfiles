@@ -1,0 +1,8 @@
+// merged into ~/.config/niri/config.kdl (include at its end)
+layout {
+    focus-ring {
+        active-color "#d4d4d4"
+        inactive-color "#3a3a3a"
+        urgent-color "#f5f5f5"
+    }
+}

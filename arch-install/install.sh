@@ -26,7 +26,8 @@ KEYMAP="us"
 ESP_SIZE="1G"
 # btrfs: subvolume -> mount point. @ (/) is what root snapshots cover; logs, the package cache
 # and the snapshots themselves live outside it, so restoring / never rewinds them.
-BTRFS_OPTS="noatime,compress=zstd:1"
+# discard=async: btrfs TRIMs freed blocks in batches as it goes (no weekly fstrim.timer needed)
+BTRFS_OPTS="noatime,compress=zstd:1,discard=async"
 # @flatpak: the daily Flatpak updates would otherwise pile up inside every root snapshot.
 SUBVOLS=("@home:/home" "@log:/var/log" "@pkg:/var/cache/pacman/pkg" "@flatpak:/var/lib/flatpak"
          "@snapshots:/.snapshots")
@@ -90,6 +91,10 @@ PACKAGES=(
   # keyring (Secret Service: apps keep logins/tokens encrypted, unlocked by the login password)
   # + SSH agent (gcr-ssh-agent); wallpaper (niri draws no background)
   gnome-keyring swaybg
+  # audio mixer (waybar volume click): output device, per-app volume, mic
+  wiremix
+  # code editor (GPU-drawn: Vulkan through vulkan-radeon); updates come from pacman
+  zed
   # notify-send: scripts and terminal apps send desktop notifications through it
   libnotify
   # sandboxed apps from Flathub (Discord comes from there, see install_flatpaks); arch-audit lists
@@ -346,16 +351,18 @@ partition_disk() {
   mkfs.btrfs -f -L root "$ROOT"
 
   local entry
-  mount "$ROOT" /mnt
+  # -t always: without it mount probes ext2/ext3/ext4 first when blkid has not seen the fresh
+  # filesystem yet, and the kernel prints "VFS: Can't find ext4 filesystem" on the console
+  mount -t btrfs "$ROOT" /mnt
   btrfs subvolume create /mnt/@
   for entry in "${SUBVOLS[@]}"; do btrfs subvolume create "/mnt/${entry%%:*}"; done
   umount /mnt
-  mount -o "$BTRFS_OPTS,subvol=@" "$ROOT" /mnt
+  mount -t btrfs -o "$BTRFS_OPTS,subvol=@" "$ROOT" /mnt
   for entry in "${SUBVOLS[@]}"; do
-    mount --mkdir -o "$BTRFS_OPTS,subvol=${entry%%:*}" "$ROOT" "/mnt${entry#*:}"
+    mount --mkdir -t btrfs -o "$BTRFS_OPTS,subvol=${entry%%:*}" "$ROOT" "/mnt${entry#*:}"
   done
   # ESP at /efi: GRUB and its config live there; kernels stay in /boot, inside @ and its snapshots
-  mount --mkdir -o noatime,fmask=0077,dmask=0077 "$ESP" /mnt/efi
+  mount --mkdir -t vfat -o noatime,fmask=0077,dmask=0077 "$ESP" /mnt/efi
 }
 
 # Written BEFORE pacstrap: the linux package hook builds the initramfs only once,
@@ -478,11 +485,11 @@ create_user() {
 }
 
 # Every config file, system and user, from the dotfiles repo (../setup.sh); a copy of the repo
-# goes to ~/dotfiles, to edit and re-apply with `sudo ~/dotfiles/setup.sh`.
+# goes to ~/.dotfiles, to edit and re-apply with `sudo ~/.dotfiles/setup.sh`.
 apply_dotfiles() {
   log "Dotfiles ($DOTFILES/setup.sh)"
   bash "$DOTFILES/setup.sh" --root /mnt --user "$INSTALL_USER"
-  cp -a "$DOTFILES/." "$HOME_DIR/dotfiles"
+  cp -a "$DOTFILES/." "$HOME_DIR/.dotfiles"
 
   # git: identity (if given) + sane defaults. Values go through env, never through the shell string.
   arch-chroot /mnt env GC="/home/$INSTALL_USER/.gitconfig" GN="${GIT_NAME:-}" GE="${GIT_EMAIL:-}" \
@@ -604,7 +611,7 @@ configure_snapshots() {
 
 enable_services() {
   log "Services"
-  local services=(NetworkManager fstrim.timer systemd-timesyncd paccache.timer nftables
+  local services=(NetworkManager systemd-timesyncd paccache.timer nftables
             systemd-oomd reflector.timer systemd-resolved flatpak-update.timer
             snapper-timeline.timer snapper-cleanup.timer btrfs-scrub@-.timer grub-btrfsd)
   if [[ -n $SSH_PUBKEY ]]; then services+=(sshd); fi

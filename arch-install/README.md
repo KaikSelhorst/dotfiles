@@ -18,7 +18,7 @@ truncated file fails with a syntax error instead of running half an install.
 `install.sh` only installs Arch: disk, packages, boot, user, services. Every config file, for the
 system (`/etc`, `/usr/local/bin`) and for the user (`~/.config`, ...), lives in the dotfiles repo
 one level up and is applied by its `setup.sh` (see the [repo README](../README.md)). A copy of the
-repo is left in `~/dotfiles` on the installed system.
+repo is left in `~/.dotfiles` on the installed system.
 
 The script asks, up front and before touching the disk:
 
@@ -43,26 +43,30 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Area | Choice |
 |---|---|
 | Boot | UEFI, GPT, **GRUB** (on the ESP, mounted at `/efi`; also at the removable fallback path), `linux` kernel in `/boot` **inside the root snapshots**; boot menu lists the snapshots (grub-btrfs) |
-| Disk | 1 GiB ESP (FAT32, `/efi`) + **btrfs** root (`noatime,compress=zstd:1`), subvolumes `@` `/`, `@home`, `@log` `/var/log`, `@pkg` (pacman cache), `@flatpak` `/var/lib/flatpak`, `@snapshots`, plus `~/.cache` as its own subvolume (out of the home snapshots); `fstrim.timer`, monthly `btrfs scrub` (checks every block's checksum). Snapshots: see below |
+| Disk | 1 GiB ESP (FAT32, `/efi`) + **btrfs** root (`noatime,compress=zstd:1,discard=async`), subvolumes `@` `/`, `@home`, `@log` `/var/log`, `@pkg` (pacman cache), `@flatpak` `/var/lib/flatpak`, `@snapshots`, plus `~/.cache` as its own subvolume (out of the home snapshots); TRIM by btrfs as it frees blocks (`discard=async`, no `fstrim.timer`), monthly `btrfs scrub` (checks every block's checksum). Snapshots: see below |
 | Memory | zram (½ of RAM, zstd), zswap off, ArchWiki sysctl tuning; no disk swap; `systemd-oomd` kills a runaway app before the desktop freezes (never niri) |
 | CPU | `amd-ucode` (embedded in the initramfs), `amd_pstate=active`, `nowatchdog` + `sp5100_tco` blacklisted |
 | GPU | `mesa`, `vulkan-radeon`, `amdgpu` forced into the initramfs (early KMS) |
 | Firmware | only `linux-firmware-amd`, `-amdgpu`, `-realtek` (37 MiB instead of ~420 MiB) |
 | Initramfs | built once, default image only (no fallback) |
 | Session | niri, xwayland-satellite, gnome portal (+ gtk as a dependency), polkit |
-| Bar | `waybar`, minimal: workspaces, time (click: date, hover: calendar), volume (click mutes, scroll changes), tray. Shown only when they matter: `upd N` / `sec N` (updates) and `ptt off` (push-to-talk paused; click or `Mod+Shift+M` resumes). Config in `~/.config/waybar/` |
-| Theme | **monochrome** (greys from `#121212` to `#f5f5f5`, no accent color) across waybar, niri's focus ring, mako, fuzzel, foot's background and the wallpaper; GTK accent `slate`; alerts stand out by inversion. The terminal keeps its 16 ANSI colors. The launcher hides apps pulled in as dependencies (`~/.local/share/applications`). Dark by default: GTK 3 `Adwaita-dark`, `color-scheme=prefer-dark` for GTK 4 and portal-aware apps (browsers, Electron), Qt via the gtk3 platform theme. Back to light: `gsettings set org.gnome.desktop.interface color-scheme default` |
+| Bar | `waybar`, minimal and floating (three blocks in the windows' grey, same margins as the windows): workspaces as dots, time (click: date, hover: calendar), volume (click opens the audio mixer, `wiremix` in a floating window in the middle of the screen: output device, per-app volume, mic; click again or `q` closes; right click mutes, scroll changes), tray. Shown only when they matter: `upd N` / `sec N` (updates) and `ptt off` (push-to-talk paused; click or `Mod+Shift+M` resumes). Config in `~/.config/waybar/` |
+| Home | only `Documents` and `Downloads`: the other XDG dirs (Desktop, Pictures, Music, Videos, Templates, Public, Projects) are disabled in `~/.config/user-dirs.dirs`; screenshots in `~/Documents/Screenshots`; the repo copy in `~/.dotfiles` |
+| Monitors | `monitors` lists the outputs (current and best mode); `monitors --apply` writes `~/.config/niri/outputs.kdl` with each one at its native resolution and highest refresh rate (niri alone takes the "preferred" mode, often 60 Hz on 144 Hz monitors), `--vrr` adds variable refresh rate. Machine-specific file, included by niri's config, never overwritten by `setup.sh`. Run it once on the real PC and after swapping monitors |
+| Theme | `theme` lists the themes, `theme <name>` switches: waybar, mako, niri's focus ring, fuzzel, wallpaper, GTK accent and Zed at once; foot and fish in new windows. A theme is a folder in `home/.config/themes/` with one file per app (see `themes/mono/README`); each app's config includes `~/.config/themes/current/…`, a link to the active one, so the configs stay complete files. Default **mono**: greys from `#121212` to `#f5f5f5`, no accent color, GTK accent `slate`, alerts by inversion, its own wallpaper and Zed theme. The terminal keeps its 16 ANSI colors. The launcher hides apps pulled in as dependencies (`~/.local/share/applications`). Dark by default: GTK 3 `Adwaita-dark`, `color-scheme=prefer-dark` for GTK 4 and portal-aware apps (browsers, Electron), Qt via the gtk3 platform theme. Back to light: `gsettings set org.gnome.desktop.interface color-scheme default` |
 | Browser | **Ladybird** (`ladybird-bin` from the AUR: the official signed build, alpha), default browser; `qt6-wayland`, `ffmpeg` for video |
 | Keyring | `gnome-keyring` as the Secret Service: apps (Discord, browsers, `git credential libsecret`) keep logins encrypted; the tty login unlocks it with your password (PAM), `passwd` keeps both in step. SSH agent from gcr (`SSH_AUTH_SOCK`): `ssh-add` once per session |
-| Wallpaper | `swaybg`, started by niri: `wallpaper <image>` sets it (a copy goes to `~/.config/wallpaper`), `wallpaper --clear` goes back to the solid color; also behind the overview |
+| Wallpaper | `swaybg`, started by niri: `wallpaper <image>` sets it (a copy goes to `~/.config/wallpaper`), otherwise the current theme's `wallpaper.*` (mono: `home/.config/themes/mono/wallpaper.jpg`), `wallpaper --clear` goes back to it; also behind the overview |
 | Lock | swaylock + swayidle: locks after 10 min, turns monitors off after 15 min, locks before suspend; `Super+Alt+L` locks immediately |
 | Audio | pipewire, pipewire-pulse, pipewire-alsa, wireplumber, rtkit (realtime priority); push-to-talk for Discord on the mouse side button (`ptt.service`) |
 | Apps | foot, fuzzel, nano (default `EDITOR`, also for `visudo`/`sudoedit`), less, man-db + man-pages, `unzip`/`zip`, `7z` (.7z, .rar, .iso...), DejaVu (fallback) |
 | Font | **Maple Mono NF** (Maple Mono with Nerd Font icons) everywhere: fontconfig default for monospace, sans-serif, serif and system-ui (GTK, Qt/Ladybird, fuzzel, niri, web pages), plus foot (size 11), waybar, mako and GTK's font settings. Downloaded from the upstream GitHub release (`subframe7536/maple-font`, 16 weights, OFL-1.1), pinned by `MAPLE_VERSION` + `MAPLE_SHA256` at the top of `install.sh` (update both to move to a new release). Chinese/Japanese/Korean via Noto Sans CJK. Emoji in color (Noto Color Emoji right after Maple Mono, ahead of DejaVu, whose emoji are black and white; digits and ©/™ stay in Maple Mono). The tty console keeps its bitmap font; Discord uses its own bundled font |
 | Development | `git` (identity from the prompts, `init.defaultBranch=main`), `base-devel` (gcc, make, fakeroot… for `makepkg`/AUR), `paru` (AUR helper: `paru -S <pkg>`, `paru` alone updates everything) |
 | Claude Code | official native installer (`~/.local/bin/claude`, self-updating); config in `~/.ai/claude` (`CLAUDE_CONFIG_DIR`, set for fish, bash and the niri session) with `model: opus`, dark theme, fullscreen TUI. Log in on the first `claude` run |
-| Shell | `fish` (login shell, own prompt with git branch), `fzf`, `zoxide`, `eza`, `bat` |
+| Shell | `fish` (login shell), minimal monochrome prompt `~/p/dotfiles main ›` (exit code only on failure) and grey syntax colors (errors underlined), `fzf`, `zoxide`, `eza`, `bat` |
 | Runtimes | `mise`, activated in fish (no runtime preinstalled) |
+| Editor | `zed` (official package, `zeditor`; started without `DISPLAY` by `/usr/local/bin/zeditor`, so it stays a pure Wayland client and does not wake Xwayland, ~65 MB; its terminal gets `DISPLAY` back): Maple Mono NF in the editor, UI and terminal, theme "Dotfiles" (the current theme's `zed.json`), telemetry off, auto-update off (pacman updates it). Config in `~/.config/zed/settings.json` |
+| Priority | the desktop (niri, PipeWire, WirePlumber in `session.slice`) has 5x the CPU and IO weight of the apps (`app.slice`, where niri starts everything): no stutter in the cursor or audio during a build; weights only matter under contention. PipeWire's audio thread is already real-time through rtkit. `makepkg` builds with every core (`/etc/makepkg.conf.d/jobs.conf`) |
 | Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `grub-update` after every `grub` upgrade (pacman hook), `reflector.timer` (refreshes the Brazilian mirrorlist weekly, `/etc/xdg/reflector/reflector.conf`) |
 | Network | NetworkManager (`nmtui` for Wi-Fi); DNS through systemd-resolved, encrypted (see Security) |
 | Flatpak | Flathub (system-wide). **Discord** comes from there (official, verified publisher), sandboxed away from the rest of the home, as a native Wayland client (screen sharing through the portal sees every window; flags in `~/.var/app/com.discordapp.Discord/config/discord-flags.conf`, delete it to go back to XWayland); `flatpak-update.timer` updates apps and runtimes daily. Other apps: `flatpak install flathub <id>` |
@@ -267,6 +271,12 @@ instead of silently skipping it.
 `tests/vm.sh` creates a QEMU/KVM VM (OVMF, virtio, 30 GB) in `~/arch-vm`, boots the ISO,
 copies the whole repo in and runs `install.sh --test` over SSH (cloud-init injects the key), then boots the installed disk
 and checks everything (`tests/vm.sh all`). `--test` is only accepted inside a VM.
+
+`tests/vm.sh quick` skips the reinstall (about 5 minutes instead of 12): on the disk already
+installed it puts this repo in `~/.dotfiles`, installs any package added to `install.sh`, runs
+`setup.sh`, reboots and runs every check except the reboot ones (recovery, snapshot boot,
+rollback, emergency shell). Good for changes to configs, scripts, themes and the package list;
+changes to `install.sh`'s own steps still need `all`.
 
 With WSLg (or any desktop) the VM gets a 3D GPU (virgl, drawn by the host GPU): QEMU opens a
 window, niri drives a real monitor, and the checks include niri's own screenshots

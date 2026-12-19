@@ -1,0 +1,43 @@
+#!/bin/sh
+# theme [name]: switches the desktop's colors. Without a name: lists the themes (* = current).
+# A theme is a folder in ~/.config/themes (from ~/.dotfiles/home/.config/themes): one file per app,
+# included by that app's config through ~/.config/themes/current, a link to the active theme.
+# Applied at once: waybar, mako, niri, fuzzel, wallpaper, GTK accent, Zed. New windows only: foot
+# and fish (already open terminals keep their colors).
+set -eu
+dir="$HOME/.config/themes"
+need="waybar.css foot.ini fuzzel.ini mako niri.kdl fish.fish zed.json gtk-accent"
+[ "$(id -u)" -ne 0 ] || { echo "run it as your user, not root" >&2; exit 1; }
+current=$(basename "$(readlink "$dir/current" 2>/dev/null)" 2>/dev/null || true)
+
+if [ $# -eq 0 ]; then
+  for t in "$dir"/*/; do
+    t=$(basename "$t"); [ "$t" = current ] && continue
+    [ "$t" = "$current" ] && echo "* $t" || echo "  $t"
+  done
+  exit 0
+fi
+
+name=$1
+[ -d "$dir/$name" ] && [ "$name" != current ] || { echo "no such theme: $name (see: theme)" >&2; exit 1; }
+for f in $need; do
+  [ -f "$dir/$name/$f" ] || { echo "theme $name is missing $f" >&2; exit 1; }
+done
+
+ln -sfn "$name" "$dir/current"
+mkdir -p "$HOME/.config/zed/themes"
+ln -sfn ../../themes/current/zed.json "$HOME/.config/zed/themes/dotfiles.json"
+echo "theme: $name"
+
+# Reload what is running (nothing to do outside a session, e.g. from setup.sh)
+if [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${NIRI_SOCKET:-}" ]; then
+  pkill -USR2 -x waybar 2>/dev/null || true
+  makoctl reload 2>/dev/null || true
+  niri msg action load-config-file >/dev/null 2>&1 || true
+  wallpaper >/dev/null 2>&1 || true
+  # Zed reloads its theme when the file in ~/.config/zed/themes changes
+  touch -h "$HOME/.config/zed/themes/dotfiles.json" 2>/dev/null || true
+fi
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  gsettings set org.gnome.desktop.interface accent-color "$(cat "$dir/$name/gtk-accent")" 2>/dev/null || true
+fi

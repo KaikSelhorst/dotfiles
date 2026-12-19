@@ -14,7 +14,7 @@ arch-install/   installs Arch itself (disk, packages, boot, user) and runs setup
 Edit the file under `system/` or `home/`, then apply it:
 
 ```bash
-cd ~/dotfiles
+cd ~/.dotfiles
 sudo ./setup.sh
 ```
 
@@ -57,7 +57,7 @@ Machine-specific firewall openings go in `/etc/nftables.d/*.nft` (not managed he
    disk after you type `ERASE`. Then it runs unattended (~15 min, depends on the
    connection). Log: `/root/install.log`.
 5. When it prints *Installation complete*: `reboot` and remove the USB stick. Log in on tty1:
-   niri starts by itself. Your copy of this repo is in `~/dotfiles`.
+   niri starts by itself. Your copy of this repo is in `~/.dotfiles`.
 
 Options (`bash dotfiles/arch-install/install.sh --help`) and what gets installed:
 [arch-install/README.md](arch-install/README.md).

@@ -5,6 +5,9 @@
 #        tests/vm.sh boot      -> boots the installed disk (no ISO)
 #        tests/vm.sh validate  -> boots the installed disk and checks everything
 #        tests/vm.sh all       -> install + validate, from scratch
+#        tests/vm.sh quick     -> no reinstall: the installed disk gets this repo (setup.sh) and any
+#                                 new package of install.sh, reboots, and runs every check but the
+#                                 reboot ones (~5 min instead of ~12; install.sh itself is not run)
 #        tests/vm.sh stop      -> shuts the VM down
 set -euo pipefail
 
@@ -117,9 +120,9 @@ screenshot() { # file.png
 # niri's own screenshot of the session (QEMU's screendump has no surface to read with virgl),
 # copied to $VMDIR/shots/<name>.png. Needs VM_GPU=gl: without a GPU niri has no output.
 niri_shot() { # name
-  on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); rm -f ~/Pictures/Screenshots/*.png
+  on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); rm -f ~/Documents/Screenshots/*.png
 niri msg action screenshot-screen >/dev/null || exit 1
-for i in $(seq 10); do f=$(ls ~/Pictures/Screenshots/*.png 2>/dev/null | head -n 1); [ -n "$f" ] && break; sleep 1; done
+for i in $(seq 10); do f=$(ls ~/Documents/Screenshots/*.png 2>/dev/null | head -n 1); [ -n "$f" ] && break; sleep 1; done
 [ -n "$f" ] && sleep 1 && base64 -w0 "$f"' | base64 -d > "$VMDIR/shots/$1.png"
   [[ $(head -c 8 "$VMDIR/shots/$1.png" | od -An -tx1 | tr -d ' ') == 89504e470d0a1a0a ]]
 }
@@ -259,6 +262,7 @@ check_shell_dev() {
   check "login shell is fish" on_vm 'test "$(getent passwd "$USER" | cut -d: -f7)" = /usr/bin/fish && grep -qx /usr/bin/fish /etc/shells'
   check "fish config loads clean (z, fzf, eza/bat aliases)" on_vm 'out=$(fish -i -c "functions -q z zi ls ll cat fzf_key_bindings; and echo ok" 2>&1) && test "$out" = ok'
   check "fish prompt shows git branch" on_vm 'mkdir -p /tmp/g && cd /tmp/g && git init -q && fish -i -c "fish_prompt" 2>/dev/null | grep -q main'
+  check "fish: minimal monochrome prompt (dir, branch, ›; exit code only on failure)" on_vm 'p=$(cd /tmp/g && fish -i -c "fish_prompt" 2>/dev/null | sed "s/\x1b\[[0-9;]*m//g") && test "$p" = "/t/g main › " && f=$(cd /tmp/g && fish -i -c "false; fish_prompt" 2>/dev/null | sed "s/\x1b\[[0-9;]*m//g") && test "$f" = "/t/g main 1 › " && test "$(fish -i -c "echo \$fish_color_error" 2>/dev/null)" = "f5f5f5 --underline"'
   check "mise installed and activated in fish" on_vm 'mise --version && test "$(fish -i -c "echo \$MISE_SHELL" 2>/dev/null)" = fish'
   check "eza, bat, fzf, zoxide installed" on_vm 'pacman -Q fish fzf zoxide eza bat'
   check "EDITOR=nano in the login env, git uses it" on_vm 'test "$EDITOR" = nano && test "$VISUAL" = nano && test "$(git var GIT_EDITOR)" = nano'
@@ -333,8 +337,15 @@ check_desktop() {
   check "waybar running (started by niri)" on_vm 'pgrep -x waybar'
   # minimal bar: the ptt module prints nothing (hidden) while push-to-talk is on, "ptt off" when paused
   check "waybar minimal: no cpu/ram/network/title, ptt shown only when paused" on_vm 'c=~/.config/waybar/config.jsonc; ! grep -qE "\"(cpu|memory|network|niri/window)\"" $c && e=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))[\"custom/ptt\"][\"exec\"])" $c) && test -z "$(sh -c "$e")" && : > "$XDG_RUNTIME_DIR/ptt-off" && test "$(sh -c "$e")" = "ptt off"; r=$?; rm -f "$XDG_RUNTIME_DIR/ptt-off"; exit $r'
+  # theme: a test theme (copy of mono, red focus ring) is switched to and back; configs follow the link
+  check "theme: mono is current, lists themes, switches (niri, zed link) and back" on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock) WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); test "$(readlink ~/.config/themes/current)" = mono && theme | grep -qx "\* mono" && cp -r ~/.config/themes/mono ~/.config/themes/vmtest && sed -i "s/#d4d4d4/#ff0000/" ~/.config/themes/vmtest/niri.kdl && theme vmtest && test "$(readlink ~/.config/themes/current)" = vmtest && grep -q ff0000 ~/.config/themes/current/niri.kdl && niri validate && test -f ~/.config/zed/themes/dotfiles.json && theme nosuch 2>/dev/null; r=$?; theme mono >/dev/null; rm -rf ~/.config/themes/vmtest; test $r -ne 0 && test "$(readlink ~/.config/themes/current)" = mono && pgrep -x waybar >/dev/null && pgrep -x swaybg >/dev/null'
   check "monochrome theme: foot and fuzzel configs valid, GTK accent slate" on_vm 'fuzzel --check-config && foot --check-config && gsettings get org.gnome.desktop.interface accent-color | grep -q slate'
   check "launcher hides dependency apps (lstopo, qv4l2, xgps, foot server/client)" on_vm 'for f in footclient foot-server lstopo qv4l2 qvidcap xgps xgpsspeed; do grep -qx NoDisplay=true ~/.local/share/applications/$f.desktop || exit 1; done'
+  check "audio mixer: volume click opens wiremix floating, second click closes it" on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); niri msg action spawn -- audio-mixer; sleep 3; w=$(niri msg -j windows | python3 -c "import json,sys;print(sum(1 for w in json.load(sys.stdin) if w[\"app_id\"]==\"audio-mixer\" and w[\"is_floating\"]))"); pgrep -x wiremix >/dev/null && test "$w" = 1 && niri msg action spawn -- audio-mixer && sleep 2 && ! pgrep -x wiremix'
+  # the VM has no Vulkan device, so Zed itself is not started here; the real PC uses vulkan-radeon
+  check "zed installed (zeditor), settings: Maple Mono NF, no telemetry, updates from pacman" on_vm 'zeditor --version && python3 -c "import json,sys;s=json.load(open(sys.argv[1]));assert s[\"buffer_font_family\"]==\"Maple Mono NF\" and s[\"auto_update\"] is False and s[\"telemetry\"]==dict(diagnostics=False,metrics=False)" ~/.config/zed/settings.json'
+  check "monitors: lists the outputs, --apply writes outputs.kdl (native mode, best refresh), niri valid" on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); cp ~/.config/niri/outputs.kdl /tmp/outputs.kdl; monitors | grep -q "best" && monitors --apply >/dev/null && grep -qE "^output \"[^\"]+\" \{" ~/.config/niri/outputs.kdl && grep -qE "mode \"[0-9]+x[0-9]+@[0-9.]+\"" ~/.config/niri/outputs.kdl && niri validate; r=$?; cp /tmp/outputs.kdl ~/.config/niri/outputs.kdl; niri msg action load-config-file; exit $r'
+  check "zed does not wake Xwayland (zeditor wrapper drops DISPLAY; its terminal gets it back)" on_vm 'test "$(command -v zeditor)" = /usr/local/bin/zeditor && grep -q "exec env -u DISPLAY /usr/bin/zeditor" /usr/local/bin/zeditor && python3 -c "import json,sys;assert json.load(open(sys.argv[1]))[\"terminal\"][\"env\"][\"DISPLAY\"]==\":0\"" ~/.config/zed/settings.json'
   check "waybar config is valid JSON" on_vm 'python3 -c "import json;json.load(open(\"$HOME/.config/waybar/config.jsonc\"))"'
   check "dark theme: gsettings prefer-dark + Adwaita-dark" on_vm 'gsettings get org.gnome.desktop.interface color-scheme | grep -q prefer-dark && gsettings get org.gnome.desktop.interface gtk-theme | grep -q Adwaita-dark'
   check "dark theme: portal reports color-scheme=dark to apps" on_vm 'busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme | grep -qx "v u 1"'
@@ -353,8 +364,8 @@ check_desktop() {
   # the tty login (PAM) unlocked the login keyring: a secret goes in and comes back without a prompt
   check "keyring unlocked at login: secret stored and read back, no prompt" on_vm 'printf vm-secret | timeout 10 secret-tool store --label=vm-test vmtest key && test "$(timeout 10 secret-tool lookup vmtest key)" = vm-secret && test -f ~/.local/share/keyrings/login.keyring && timeout 10 secret-tool clear vmtest key'
   check "SSH agent (gcr) in the session holds a key" on_vm 'a=/run/user/$(id -u)/gcr/ssh; systemctl --user show-environment | grep -qx "SSH_AUTH_SOCK=$a" && k=$(mktemp -u) && ssh-keygen -q -t ed25519 -N "" -f "$k" && SSH_AUTH_SOCK=$a ssh-add -q "$k" && SSH_AUTH_SOCK=$a ssh-add -l | grep -q ED25519; r=$?; SSH_AUTH_SOCK=$a ssh-add -D -q 2>/dev/null; rm -f "$k" "$k.pub"; exit $r'
-  check "wallpaper: swaybg started by niri (solid color, no image yet)" on_vm 'pgrep -ax swaybg | grep -q -- "-c #121212"'
-  check "wallpaper <image> switches to it and keeps a copy; --clear goes back" on_vm 'export WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC | base64 -d > /tmp/w.png && wallpaper /tmp/w.png && sleep 1 && cmp -s /tmp/w.png ~/.config/wallpaper && pgrep -ax swaybg | grep -q -- "-i $HOME/.config/wallpaper" && wallpaper --clear && sleep 1 && test ! -e ~/.config/wallpaper && pgrep -ax swaybg | grep -q -- "-c"'
+  check "wallpaper: swaybg started by niri with the theme's image (mono)" on_vm 'test -s ~/.config/themes/mono/wallpaper.jpg && pgrep -ax swaybg | grep -q -- "-i $HOME/.config/themes/current/wallpaper.jpg"'
+  check "wallpaper <image> switches to it and keeps a copy; --clear goes back to the theme's" on_vm 'export WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC | base64 -d > /tmp/w.png && wallpaper /tmp/w.png && sleep 1 && cmp -s /tmp/w.png ~/.config/wallpaper && pgrep -ax swaybg | grep -q -- "-i $HOME/.config/wallpaper" && wallpaper --clear && sleep 1 && test ! -e ~/.config/wallpaper && pgrep -ax swaybg | grep -q -- "-i $HOME/.config/themes/current/wallpaper.jpg"'
   check "CJK text has a font (Noto Sans CJK)" on_vm 'fc-match -f "%{family[0]}" "sans-serif:charset=3042" | grep -q "Noto Sans CJK"'
   check "dark theme: Adwaita-dark exists for GTK 3" on_vm 'test -f /usr/share/themes/Adwaita-dark/gtk-3.0/gtk.css'
   check "dark theme: Qt uses gtk3 platform theme" on_vm 'systemctl --user show-environment | grep -qx QT_QPA_PLATFORMTHEME=gtk3'
@@ -415,11 +426,14 @@ check_install_tuning() {
   check "GRUB on the ESP (+ removable path), reinstalled on grub upgrades" on_vm 'S test -f /efi/EFI/GRUB/grubx64.efi && S test -f /efi/EFI/BOOT/BOOTX64.EFI && S test -f /efi/grub/grub.cfg && test -f /etc/pacman.d/hooks/95-grub-update.hook && efibootmgr | grep -q GRUB'
   check "pipewire-alsa installed" on_vm 'pacman -Q pipewire-alsa'
   check "paccache.timer enabled" on_vm 'systemctl is-enabled -q paccache.timer'
+  check "TRIM by btrfs (discard=async in fstab), no fstrim.timer" on_vm 'findmnt -no OPTIONS / | grep -q discard=async && grep -q "discard=async" /etc/fstab && ! systemctl is-enabled -q fstrim.timer'
+  check "session.slice (niri, PipeWire) weighted ahead of apps: CPU and IO 500" on_vm 'test "$(systemctl --user show session.slice -p CPUWeight --value)" = 500 && test "$(systemctl --user show session.slice -p IOWeight --value)" = 500 && grep -q app.slice /proc/$(pgrep -x waybar)/cgroup'
+  check "makepkg builds with every core (MAKEFLAGS -j\$(nproc))" on_vm 'test "$(bash -c "source /etc/makepkg.conf; for f in /etc/makepkg.conf.d/*.conf; do source \$f; done; echo \$MAKEFLAGS")" = "-j$(nproc)"'
   check "pacman cache empty after install" on_vm 'test -z "$(ls -A /var/cache/pacman/pkg)"'
   check "sudoers valid" on_vm 'S visudo -c'
   check "sshd: no passwords, no root" on_vm 'S /usr/bin/sshd -T | grep -qix "passwordauthentication no" && S /usr/bin/sshd -T | grep -qix "permitrootlogin no"'
   # the dotfiles copy in the home re-applies cleanly and changes nothing (idempotent)
-  check "~/dotfiles/setup.sh re-applies cleanly, installed files match the repo" on_vm 'test -O ~/dotfiles/setup.sh && S ~/dotfiles/setup.sh >/tmp/setup.log 2>&1 && cd ~/dotfiles/system && for f in $(find . -type f); do S cmp -s "$f" "/${f#./}" || exit 1; done && cd ~/dotfiles/home && for f in $(find . -type f); do cmp -s "$f" "$HOME/${f#./}" || exit 1; done && test "$(S stat -c %a /etc/sudoers.d/10-wheel)" = 440 && test -O ~/.config/niri/config.kdl && S nft list chain inet filter input | grep -q "dport 22 accept"'
+  check "~/.dotfiles/setup.sh re-applies cleanly, installed files match the repo" on_vm 'test -O ~/.dotfiles/setup.sh && S ~/.dotfiles/setup.sh >/tmp/setup.log 2>&1 && cd ~/.dotfiles/system && for f in $(find . -type f); do S cmp -s "$f" "/${f#./}" || exit 1; done && cd ~/.dotfiles/home && for f in $(find . -type f); do cmp -s "$f" "$HOME/${f#./}" || exit 1; done && test "$(S stat -c %a /etc/sudoers.d/10-wheel)" = 440 && test -O ~/.config/niri/config.kdl && S nft list chain inet filter input | grep -q "dport 22 accept"'
   check "install log is 600 and complete" on_vm 'S bash -c "test \$(stat -c %a /var/log/arch-install.log) = 600 && tail -n 3 /var/log/arch-install.log | grep -q \"Installation complete\""'
 }
 
@@ -435,7 +449,8 @@ check_btrfs() {
   check "grub-btrfs-overlayfs hook in the initramfs" on_vm 'S lsinitcpio /boot/initramfs-linux.img | grep -q "grub-btrfs-overlayfs"'
   check "snapper configs root + home, fresh-install baselines" on_vm 'S snapper list-configs | grep -q "^root " && S snapper list-configs | grep -q "^home " && S snapper -c root list | grep -q "fresh install" && snapper -c home list | grep -q "fresh install"'
   check "snap-pac: pacman transaction makes a pre/post pair" on_vm 'S pacman -S --noconfirm tree >/dev/null && S pacman -Rns --noconfirm tree >/dev/null && test "$(S snapper -c root list | grep -c "tree")" -ge 2'
-  check "user restores a deleted home file from a snapshot (no sudo)" on_vm 'echo keep-me > ~/snaptest; n=$(snapper -c home create --print-number -d vm-test) && rm ~/snaptest && snapper -c home undochange "$n..0" "$HOME/snaptest" && grep -qx keep-me ~/snaptest'
+  check "home has only Documents and Downloads (other XDG dirs disabled, repo in ~/.dotfiles)" on_vm 'for d in Desktop Pictures Videos Templates Public Projects Music dotfiles; do test ! -e ~/$d || exit 1; done && test -d ~/Documents && test -d ~/Downloads && test "$(xdg-user-dir MUSIC)" = "$HOME/" && test "$(xdg-user-dir PICTURES)" = "$HOME/" && test -x ~/.dotfiles/setup.sh'
+  check "user restores a deleted home file from a snapshot (no sudo)" on_vm 'echo keep-me > ~/snaptest; n=$(snapper -c home create --print-number -d vm-test) && rm ~/snaptest && snapper -c home undochange "$n..0" "$HOME/snaptest" && grep -qx keep-me ~/snaptest; r=$?; rm -f ~/snaptest; exit $r'
   check "snapper + scrub timers enabled" on_vm 'systemctl is-enabled -q snapper-timeline.timer snapper-cleanup.timer btrfs-scrub@-.timer'
   check "scrub finds no errors" on_vm 'S btrfs scrub start -B / | grep -qi "no errors found"'
 }
@@ -566,7 +581,44 @@ cmd_validate() { # boots the installed disk and checks the definition of done
   return $FAIL
 }
 
+# quick: for changes to the dotfiles (configs, scripts, themes) and package additions. Changes to
+# install.sh's own steps (partitions, boot, users...) still need `all`.
+cmd_quick() {
+  FAIL=0
+  mkdir -p "$VMDIR/shots"
+  cmd_boot
+  log "repo -> ~/.dotfiles, new packages, setup.sh"
+  tar -C "$REPO/.." --exclude=.git -cz . | ssh "${SSH_OPTS[@]}" "$TEST_USER@127.0.0.1" 'rm -rf ~/.dotfiles && mkdir ~/.dotfiles && tar -xz -C ~/.dotfiles'
+  local pkgs
+  pkgs=$(bash -c 'eval "$(sed -n "/^PACKAGES=(/,/^)/p" "$1")"; echo "${PACKAGES[*]}"' _ "$REPO/install.sh")
+  on_vm "S pacman -S --needed --noconfirm $pkgs >/dev/null" || { log "FAIL  installing the package list"; FAIL=1; }
+  # install.sh leaves an empty package cache (checked); packages added here, and the ones later
+  # checks of an earlier run installed, would fill it
+  on_vm 'S sh -c "rm -rf /var/cache/pacman/pkg/*"' || true
+  on_vm 'S ~/.dotfiles/setup.sh >/tmp/setup.log 2>&1' || { log "FAIL  setup.sh (see /tmp/setup.log on the VM)"; FAIL=1; }
+  log "rebooting: the session starts with the new configs"
+  plain_reboot
+  check_session
+  check_audio
+  check_shell_dev
+  check_push_to_talk
+  check_desktop
+  check_flatpak
+  check_updates_notifier
+  check_aur
+  check_maintenance
+  check_install_tuning
+  check_btrfs
+  check_security
+  check_journal
+  check_oomd_kill
+  log "SKIP  reboot checks (recovery, snapshot boot, rollback, emergency): run all or reboots"
+  stop_vm
+  return $FAIL
+}
+
 case "${1:-}" in
+  quick) cmd_quick ;;
   live) cmd_live ;;
   install) cmd_install ;;
   boot) cmd_boot ;;
@@ -578,5 +630,5 @@ case "${1:-}" in
   mon) shift; monitor "$@" ;;
   type) shift; type_text "$1" ;;
   shot) shift; screenshot "$1" ;;
-  *) echo "usage: $0 live|install|boot|validate|all|stop|ssh <user> <cmd>|mon <hmp>|type <text>|shot <file.png>"; exit 2 ;;
+  *) echo "usage: $0 live|install|boot|validate|all|quick|reboots|stop|ssh <user> <cmd>|mon <hmp>|type <text>|shot <file.png>"; exit 2 ;;
 esac

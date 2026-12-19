@@ -158,42 +158,9 @@ layout {
     // `draw-border-with-background`.
 
     // You can change how the focus ring looks.
-    // Monochrome theme: light grey ring on the focused window, dark grey on the others
+    // colors: current theme (include at the end of this file)
     focus-ring {
-        // Uncomment this line to disable the focus ring.
-        // off
-
-        // How many logical pixels the ring extends out from the windows.
         width 2
-
-        // Colors can be set in a variety of ways:
-        // - CSS named colors: "red"
-        // - RGB hex: "#rgb", "#rgba", "#rrggbb", "#rrggbbaa"
-        // - CSS-like notation: "rgb(255, 127, 0)", rgba(), hsl() and a few others.
-
-        // Color of the ring on the active monitor.
-        active-color "#d4d4d4"
-
-        // Color of the ring on inactive monitors.
-        //
-        // The focus ring only draws around the active window, so the only place
-        // where you can see its inactive-color is on other monitors.
-        inactive-color "#3a3a3a"
-
-        // You can also use gradients. They take precedence over solid colors.
-        // Gradients are rendered the same as CSS linear-gradient(angle, from, to).
-        // The angle is the same as in linear-gradient, and is optional,
-        // defaulting to 180 (top-to-bottom gradient).
-        // You can use any CSS linear-gradient tool on the web to set these up.
-        // Changing the color space is also supported, check the wiki for more info.
-        //
-        // active-gradient from="#80c8ff" to="#c7ff7f" angle=45
-
-        // You can also color the gradient relative to the entire view
-        // of the workspace, rather than relative to just the window itself.
-        // To do that, set relative-to="workspace-view".
-        //
-        // inactive-gradient from="#505050" to="#808080" angle=45 relative-to="workspace-view"
     }
 
     // You can also add a border. It's similar to the focus ring, but always visible.
@@ -298,7 +265,7 @@ prefer-no-csd
 // You can change the path where screenshots are saved.
 // A ~ at the front will be expanded to the home directory.
 // The path is formatted with strftime(3) to give you the screenshot date and time.
-screenshot-path "~/Pictures/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
+screenshot-path "~/Documents/Screenshots/Screenshot from %Y-%m-%d %H-%M-%S.png"
 
 // You can also set this to null to disable saving screenshots to disk.
 // screenshot-path null
@@ -322,6 +289,14 @@ animations {
 layer-rule {
     match namespace="^wallpaper$"
     place-within-backdrop true
+}
+
+// arch-install: the audio mixer (waybar volume click) floats in the middle of the screen
+window-rule {
+    match app-id="^audio-mixer$"
+    open-floating true
+    default-column-width { fixed 620; }
+    default-window-height { fixed 320; }
 }
 
 // Work around WezTerm's initial configure bug
@@ -355,10 +330,9 @@ window-rule {
     // block-out-from "screencast"
 }
 
-// Example: enable rounded corners for all windows.
-// (This example rule is commented out with a "/-" in front.)
-/-window-rule {
-    geometry-corner-radius 12
+// arch-install: rounded corners on every window, the same 6 px as waybar, fuzzel and mako
+window-rule {
+    geometry-corner-radius 6
     clip-to-geometry true
 }
 
@@ -668,3 +642,9 @@ spawn-at-startup "swayidle" "-w" "timeout" "600" "swaylock -f -c 000000" "timeou
 
 // ---- Polkit agent: password prompt when an app needs admin rights ----
 spawn-at-startup "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1"
+
+// arch-install: this machine's monitors (mode, refresh rate), written by `monitors --apply`
+include "outputs.kdl"
+
+// arch-install: colors of the current theme (`theme` command); merged over the layout above
+include "../themes/current/niri.kdl"

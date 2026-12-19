@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""monitors: the screens niri sees, and their best mode.
+
+  monitors           lists each output: name, model, current mode, best mode
+  monitors --apply   writes ~/.config/niri/outputs.kdl: every output at its native resolution
+                     with the highest refresh rate it offers there (e.g. 2560x1440@144), then
+                     reloads niri. Re-run it after plugging in or swapping a monitor.
+  --vrr              with --apply: variable refresh rate on (only for monitors that support it)
+
+niri alone uses the monitor's "preferred" mode, which on many 144 Hz monitors is 60 Hz.
+outputs.kdl is this machine's own file (not in the dotfiles); config.kdl includes it.
+"""
+import json, os, shutil, subprocess, sys
+
+OUT = os.path.expanduser("~/.config/niri/outputs.kdl")
+
+def outputs():
+    r = subprocess.run(["niri", "msg", "-j", "outputs"], capture_output=True, text=True)
+    if r.returncode:
+        sys.exit("niri is not running here (run it inside the niri session)")
+    return json.loads(r.stdout)
+
+def best(o):
+    modes = o.get("modes") or []
+    if not modes:
+        return None
+    native = next((m for m in modes if m.get("is_preferred")), max(modes, key=lambda m: m["width"] * m["height"]))
+    same = [m for m in modes if (m["width"], m["height"]) == (native["width"], native["height"])]
+    return max(same, key=lambda m: m["refresh_rate"])
+
+def fmt(m):
+    return f'{m["width"]}x{m["height"]}@{m["refresh_rate"] / 1000:.3f}'
+
+def model(o):
+    return " ".join(x for x in (o.get("make"), o.get("model")) if x and x != "Unknown") or "unknown model"
+
+def main(argv):
+    if any(a in ("-h", "--help") for a in argv):
+        print(__doc__.strip()); return 0
+    outs = outputs()
+    if "--apply" not in argv:
+        for name, o in sorted(outs.items()):
+            cur = o.get("current_mode")
+            cur = fmt(o["modes"][cur]) if cur is not None else "off"
+            b = best(o)
+            vrr = "VRR supported" if o.get("vrr_supported") else "no VRR"
+            print(f"{name}: {model(o)}\n  current {cur}   best {fmt(b) if b else '-'}   {vrr}")
+        return 0
+    vrr = "--vrr" in argv
+    lines = ["// Written by `monitors --apply`: native resolution at the highest refresh rate.",
+             "// This machine's own file (not in the dotfiles). Re-run after changing monitors.", ""]
+    for name, o in sorted(outs.items()):
+        b = best(o)
+        if not b:
+            continue
+        lines += [f'output "{name}" {{', f"    // {model(o)}", f'    mode "{fmt(b)}"']
+        if vrr and o.get("vrr_supported"):
+            lines.append("    variable-refresh-rate")
+        lines += ["}", ""]
+    new = OUT + ".new"
+    with open(new, "w") as f:
+        f.write("\n".join(lines))
+    old = None
+    if os.path.exists(OUT):
+        old = OUT + ".bak"; shutil.copy2(OUT, old)
+    os.replace(new, OUT)
+    if subprocess.run(["niri", "validate"], capture_output=True).returncode:
+        if old: os.replace(old, OUT)
+        sys.exit("niri rejected the new outputs.kdl; the previous one was kept")
+    subprocess.run(["niri", "msg", "action", "load-config-file"], capture_output=True)
+    print(open(OUT).read().strip())
+    return 0
+
+sys.exit(main(sys.argv[1:]))

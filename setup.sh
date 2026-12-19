@@ -63,6 +63,27 @@ log "system/ -> ${ROOT:-/}"
 copy_tree "$DOTFILES/system" "${ROOT:-}"
 log "home/ -> $home_rel"
 copy_tree "$DOTFILES/home" "$HOME_DIR" "$uid:$gid"
+# The XDG dirs kept in ~/.config/user-dirs.dirs (Documents, Downloads): xdg-user-dirs-update
+# does not create them once that file exists. The ones set to "$HOME/" stay disabled.
+sed -n 's|^XDG_[A-Z]*_DIR="$HOME/\(..*\)"$|\1|p' "$HOME_DIR/.config/user-dirs.dirs" | while read -r d; do
+  [[ -d $HOME_DIR/$d ]] || install -d -o "$uid" -g "$gid" -m 755 "$HOME_DIR/$d"
+done
+
+# niri includes outputs.kdl: this machine's monitors, written by `monitors --apply` and never
+# overwritten here. An empty one until then (niri's defaults: each monitor's preferred mode).
+outs="$HOME_DIR/.config/niri/outputs.kdl"
+if [[ ! -f $outs ]]; then
+  printf '// Run `monitors --apply` in the niri session: native resolution at the highest refresh rate.\n' > "$outs"
+  chown "$uid:$gid" "$outs"
+fi
+
+# Theme (`theme` command): ~/.config/themes/current links to the active one. A re-run keeps the
+# user's choice; mono when there is none yet (or it no longer exists). Zed reads it through a link.
+cur="$HOME_DIR/.config/themes/current"
+if [[ ! -d $cur ]]; then ln -sfn mono "$cur"; chown -h "$uid:$gid" "$cur"; fi
+[[ -d $HOME_DIR/.config/zed/themes ]] || install -d -o "$uid" -g "$gid" -m 755 "$HOME_DIR/.config/zed/themes"
+ln -sfn ../../themes/current/zed.json "$HOME_DIR/.config/zed/themes/dotfiles.json"
+chown -h "$uid:$gid" "$HOME_DIR/.config/zed/themes/dotfiles.json"
 
 log "Checking"
 in_root "nft -c -f /etc/nftables.conf"

@@ -1,9 +1,17 @@
 {
     "layer": "top",
     "position": "top",
-    "height": 26,
+    "height": 30,
+    "margin-top": 10,
+    "margin-left": 16,
+    "margin-right": 16,
+    "spacing": 0,
     "modules-left": ["niri/workspaces"],
     "modules-center": ["clock"],
+    "niri/workspaces": {
+        "format": "{icon}",
+        "format-icons": { "active": "", "default": "" }
+    },
     "modules-right": ["custom/updates", "custom/ptt", "wireplumber", "tray"],
     "clock": {
         "format": "{:%H:%M}",
@@ -25,9 +33,11 @@
         "tooltip": false
     },
     "wireplumber": {
-        "format": "vol {volume}%",
-        "format-muted": "muted",
-        "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+        "format": "{icon}  {volume}%",
+        "format-muted": "󰖁  muted",
+        "format-icons": ["󰕿", "󰖀", "󰕾"],
+        "on-click": "audio-mixer",
+        "on-click-right": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
         "scroll-step": 5,
         "tooltip": false
     },

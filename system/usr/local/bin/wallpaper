@@ -1,7 +1,9 @@
 #!/bin/sh
-# wallpaper [image]: sets the wallpaper (copied to ~/.config/wallpaper, so it stays after a reboot).
-# Without an argument: shows ~/.config/wallpaper, or a solid color if there is none.
-# niri runs it at login; `wallpaper --clear` goes back to the solid color.
+# wallpaper [image]: sets your wallpaper (copied to ~/.config/wallpaper, so it stays after a reboot).
+# Without an argument: shows ~/.config/wallpaper, else the current theme's wallpaper
+# (~/.config/themes/current/wallpaper.*), else a solid color.
+# niri runs it at login, `theme` after a switch; `wallpaper --clear` drops your image (back to the
+# theme's).
 set -eu
 saved="$HOME/.config/wallpaper"
 case "${1:-}" in
@@ -10,9 +12,12 @@ case "${1:-}" in
   *) [ -f "$1" ] || { echo "no such file: $1" >&2; exit 1; }
      mkdir -p "$HOME/.config"; cp -f "$1" "$saved" ;;
 esac
+themed=$(ls "$HOME"/.config/themes/current/wallpaper.* 2>/dev/null | head -n 1 || true)
 pkill -x swaybg 2>/dev/null || true
 if [ -f "$saved" ]; then
   setsid -f swaybg -i "$saved" -m fill >/dev/null 2>&1
+elif [ -n "$themed" ]; then
+  setsid -f swaybg -i "$themed" -m fill -c '#000000' >/dev/null 2>&1
 else
   setsid -f swaybg -c '#121212' >/dev/null 2>&1
 fi
