@@ -111,6 +111,9 @@ input {
 // Find more information on the wiki:
 // https://niri-wm.github.io/niri/Configuration:-Layout
 layout {
+    // Transparent workspaces: the wallpaper (swaybg, placed in the backdrop) shows through
+    background-color "transparent"
+
     // Set gaps around windows in logical pixels.
     gaps 16
 

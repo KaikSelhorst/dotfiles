@@ -57,7 +57,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Wallpaper | `swaybg`, started by niri: `wallpaper <image>` sets it (a copy goes to `~/.config/wallpaper`), `wallpaper --clear` goes back to the solid color; also behind the overview |
 | Lock | swaylock + swayidle: locks after 10 min, turns monitors off after 15 min, locks before suspend; `Super+Alt+L` locks immediately |
 | Audio | pipewire, pipewire-pulse, pipewire-alsa, wireplumber, rtkit (realtime priority); push-to-talk for Discord on the mouse side button (`ptt.service`) |
-| Apps | foot, fuzzel, nano (default `EDITOR`, also for `visudo`/`sudoedit`), less, man-db + man-pages, DejaVu (fallback) |
+| Apps | foot, fuzzel, nano (default `EDITOR`, also for `visudo`/`sudoedit`), less, man-db + man-pages, `unzip`/`zip`, `7z` (.7z, .rar, .iso...), DejaVu (fallback) |
 | Font | **OpenMono Nerd** everywhere: fontconfig default for monospace, sans-serif, serif and system-ui (GTK, Qt/Ladybird, fuzzel, niri, web pages), plus foot (size 11), waybar, mako and GTK's font settings. Downloaded from the upstream GitHub release, pinned by `OPENMONO_VERSION` + `OPENMONO_SHA256` at the top of `install.sh` (update both to move to a new release). Chinese/Japanese/Korean via Noto Sans CJK. Emoji in color (Noto Color Emoji right after OpenMono, ahead of DejaVu, whose emoji are black and white; digits and ©/™ stay in OpenMono). The tty console keeps its bitmap font; Discord uses its own bundled font |
 | Development | `git` (identity from the prompts, `init.defaultBranch=main`), `base-devel` (gcc, make, fakeroot… for `makepkg`/AUR), `paru` (AUR helper: `paru -S <pkg>`, `paru` alone updates everything) |
 | Claude Code | official native installer (`~/.local/bin/claude`, self-updating); config in `~/.ai/claude` (`CLAUDE_CONFIG_DIR`, set for fish, bash and the niri session) with `model: opus`, dark theme, fullscreen TUI. Log in on the first `claude` run |
@@ -267,3 +267,10 @@ instead of silently skipping it.
 `tests/vm.sh` creates a QEMU/KVM VM (OVMF, virtio, 30 GB) in `~/arch-vm`, boots the ISO,
 copies the whole repo in and runs `install.sh --test` over SSH (cloud-init injects the key), then boots the installed disk
 and checks everything (`tests/vm.sh all`). `--test` is only accepted inside a VM.
+
+With WSLg (or any desktop) the VM gets a 3D GPU (virgl, drawn by the host GPU): QEMU opens a
+window, niri drives a real monitor, and the checks include niri's own screenshots
+(`~/arch-vm/shots/validate-niri.png`, `validate-discord.png`) and Discord running as a native
+Wayland client. `VM_GPU=none tests/vm.sh all` runs without a window (niri then has no output,
+so those checks are skipped). The newest `archlinux-*-x86_64.iso` in `~/arch-vm/iso` is used,
+checked against the `sha256sums.txt` next to it.

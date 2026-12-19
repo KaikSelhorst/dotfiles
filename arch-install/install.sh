@@ -37,6 +37,8 @@ PACKAGES=(
   base linux amd-ucode sudo nano
   # pager and manual pages (base has neither; git, journalctl, bat and man use less)
   less man-db man-pages
+  # archives: .zip (unzip/zip) and everything else (7z: .7z, .rar, .iso, ...); tar is in base
+  unzip zip 7zip
   # firmware for the target hardware only (the linux-firmware meta-package pulls ~420 MiB):
   # amd = CPU/platform, amdgpu = RX 9070 XT, realtek = B550 onboard network
   linux-firmware-amd linux-firmware-amdgpu linux-firmware-realtek

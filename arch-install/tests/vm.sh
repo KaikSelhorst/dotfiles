@@ -18,6 +18,9 @@ HTTP_PORT=8765
 MON="$VMDIR/monitor.sock"
 SERIAL_LOG="$VMDIR/serial.log"
 PIDFILE="$VMDIR/qemu.pid"
+# 3D GPU (virgl) for niri, drawn by the host GPU through WSLg: opens a QEMU window on the desktop.
+# VM_GPU=none: plain virtio-vga, no window (niri then has no output: no screenshots of it).
+VM_GPU="${VM_GPU:-$( [[ -n ${WAYLAND_DISPLAY:-}${DISPLAY:-} ]] && echo gl || echo none )}"
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Test user (letters/digits only: typed on the console through QEMU sendkey)
@@ -62,7 +65,7 @@ qemu_run() { # extra args
     -drive if=none,id=hd,file="$DISK_IMG",format=qcow2,discard=unmap \
     -device virtio-blk-pci,drive=hd,bootindex=1 \
     -netdev user,id=n0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22,hostfwd=tcp:127.0.0.1:2280-:8080 -device virtio-net-pci,netdev=n0 \
-    -device virtio-vga -display none \
+    $( [[ $VM_GPU == gl ]] && echo "-device virtio-vga-gl -display gtk,gl=on,show-menubar=off" || echo "-device virtio-vga -display none") \
     -audiodev none,id=snd0 -device ich9-intel-hda -device hda-duplex,audiodev=snd0 \
     -device qemu-xhci -device usb-kbd -device usb-tablet -device pcie-root-port,id=rp1,chassis=1,slot=1 -device virtio-mouse-pci,id=vmouse,bus=rp1 \
     -serial file:"$SERIAL_LOG" -monitor unix:"$MON",server,nowait -qmp unix:"$VMDIR/qmp.sock",server,nowait \
@@ -109,6 +112,16 @@ type_text() { # types text on the graphical console via sendkey ([a-z0-9] only) 
 
 screenshot() { # file.png
   monitor "screendump $1 -f png" >/dev/null
+}
+
+# niri's own screenshot of the session (QEMU's screendump has no surface to read with virgl),
+# copied to $VMDIR/shots/<name>.png. Needs VM_GPU=gl: without a GPU niri has no output.
+niri_shot() { # name
+  on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); rm -f ~/Pictures/Screenshots/*.png
+niri msg action screenshot-screen >/dev/null || exit 1
+for i in $(seq 10); do f=$(ls ~/Pictures/Screenshots/*.png 2>/dev/null | head -n 1); [ -n "$f" ] && break; sleep 1; done
+[ -n "$f" ] && sleep 1 && base64 -w0 "$f"' | base64 -d > "$VMDIR/shots/$1.png"
+  [[ $(head -c 8 "$VMDIR/shots/$1.png" | od -An -tx1 | tr -d ' ') == 89504e470d0a1a0a ]]
 }
 
 press_side() { # holds the virtio mouse side button for N seconds (the usb-tablet has no side buttons)
@@ -211,11 +224,18 @@ check_session() {
   check "unattended boot / system running" on_vm 'systemctl is-system-running --wait | grep -qx running'
   log "logging in on tty1 via virtual keyboard"
   type_text "$TEST_USER"; sleep 2; type_text "$TEST_PASS"; sleep 12
-  screenshot "$VMDIR/shots/validate-tty1.png"
+  if [[ $VM_GPU == none ]]; then screenshot "$VMDIR/shots/validate-tty1.png"; fi
   check "tty1 login created a session" on_vm 'loginctl list-sessions --no-legend | grep -q tty1'
   check "niri.service active" on_vm 'systemctl --user is-active -q niri.service'
   check "niri process" on_vm 'pgrep -x niri'
   check "xwayland-satellite (X11 :0)" on_vm 'test -S /tmp/.X11-unix/X0'
+  if [[ $VM_GPU == gl ]]; then
+    check "niri drives a monitor (virgl 3D GPU)" on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); niri msg outputs | grep -q "Current mode"'
+    sleep 3
+    check "niri screenshot of the session -> shots/validate-niri.png" niri_shot validate-niri
+  else
+    log "SKIP  niri monitor and screenshot: VM_GPU=none"
+  fi
 }
 
 # pipewire stack
@@ -246,6 +266,7 @@ check_shell_dev() {
   check "claude code installed, runs from fish" on_vm 'test -x ~/.local/bin/claude && fish -c "claude --version"'
   check "claude config dir is ~/.ai/claude (fish + niri session)" on_vm 'test "$(fish -c "echo \$CLAUDE_CONFIG_DIR")" = "$HOME/.ai/claude" && systemctl --user show-environment | grep -qx "CLAUDE_CONFIG_DIR=$HOME/.ai/claude"'
   check "claude settings in ~/.ai/claude, nothing in ~/.claude" on_vm 'python3 -c "import json,os;assert json.load(open(os.path.expanduser(\"~/.ai/claude/settings.json\")))[\"model\"]==\"opus\"" && test -O ~/.ai/claude/settings.json && test ! -e ~/.claude && test ! -e ~/.claude.json'
+  check "archives: zip/unzip and 7z round-trip" on_vm 'd=$(mktemp -d) && cd "$d" && echo hi > a.txt && zip -q t.zip a.txt && 7z a -bso0 t.7z a.txt && rm a.txt && unzip -q t.zip && grep -qx hi a.txt && rm a.txt && 7z x -bso0 t.7z && grep -qx hi a.txt && cd / && rm -rf "$d"'
   check "man + less work (MANPAGER via bat)" on_vm 'pacman -Q less man-db man-pages && man -w ls && echo x | less -F >/dev/null'
 }
 
@@ -343,10 +364,14 @@ check_flatpak() {
   on_vm 'export $(systemctl --user show-environment | grep -E "^(WAYLAND_DISPLAY|DISPLAY|XDG_DATA_DIRS|DBUS_SESSION_BUS_ADDRESS)=" | xargs); setsid -f flatpak run com.discordapp.Discord >/tmp/discord.log 2>&1' || true
   sleep 25
   check "Discord flatpak starts and stays up (sandboxed)" on_vm 'flatpak ps --columns=application | grep -qx com.discordapp.Discord'
-  # Native Wayland Discord cannot be proven here: Chromium on Wayland waits for a wl_output
-  # before it gets ready, and niri has no output in this VM (no 3D GPU). Only the config is checked.
   check "Discord set up as a native Wayland client (flags + wayland socket)" on_vm 'grep -qx -- "--ozone-platform=wayland" ~/.var/app/com.discordapp.Discord/config/discord-flags.conf && flatpak override --system --show com.discordapp.Discord | grep -q "sockets=.*wayland"'
-  log "SKIP  Discord native Wayland window: not verifiable in this VM (niri has no output)"
+  if [[ $VM_GPU == gl ]]; then
+    # the process that owns Discord's window in niri is Discord itself, not xwayland-satellite
+    check "Discord window is a native Wayland client (not XWayland)" on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); pid=; for i in $(seq 30); do pid=$(niri msg --json windows | python3 -c "import json,sys;print(next((w[\"pid\"] for w in json.load(sys.stdin) if w.get(\"app_id\")==\"com.discordapp.Discord\"), \"\"))"); [ -n "$pid" ] && break; sleep 2; done; [ -n "$pid" ] && ! grep -q xwayland "/proc/$pid/comm"'
+    check "screenshot with Discord -> shots/validate-discord.png" niri_shot validate-discord
+  else
+    log "SKIP  Discord native Wayland window: VM_GPU=none (Chromium on Wayland waits for an output)"
+  fi
   on_vm 'flatpak kill com.discordapp.Discord' || true
   check "flatpak-update.timer enabled, service runs clean" on_vm 'systemctl is-enabled -q flatpak-update.timer && S timeout 600 systemctl start flatpak-update.service && test "$(systemctl show -P Result flatpak-update.service)" = success'
 }
