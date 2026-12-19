@@ -1,10 +1,11 @@
-* { font-family: "OpenMono Nerd", monospace; font-size: 13px; min-height: 0; }
-window#waybar { background: #1e1e2e; color: #cdd6f4; }
-#workspaces button { padding: 0 6px; color: #6c7086; border-radius: 0; }
-#workspaces button.active { color: #cdd6f4; background: #313244; }
-#workspaces button.urgent { color: #f38ba8; }
-#clock, #custom-updates, #custom-ptt, #wireplumber, #network, #cpu, #memory, #tray, #window { padding: 0 8px; }
-#custom-ptt { color: #a6e3a1; }
-#custom-updates { color: #f9e2af; }
-#custom-updates.security { color: #f38ba8; }
-#wireplumber.muted, #network.disconnected { color: #f38ba8; }
+/* Monochrome, minimal: workspaces | time (click: date) | updates and paused push-to-talk only
+   when they matter, volume, tray. Alerts stand out by inversion (dark on light), not by color. */
+* { font-family: "Maple Mono NF", monospace; font-size: 13px; min-height: 0; }
+window#waybar { background: #121212; color: #d4d4d4; }
+#workspaces button { padding: 0 8px; color: #4a4a4a; border-radius: 0; }
+#workspaces button.active { color: #f5f5f5; }
+#workspaces button.urgent { color: #121212; background: #d4d4d4; }
+#clock, #custom-updates, #custom-ptt, #wireplumber, #tray { padding: 0 10px; }
+#custom-updates { color: #f5f5f5; }
+#custom-updates.security, #custom-ptt { color: #121212; background: #d4d4d4; }
+#wireplumber.muted { color: #4a4a4a; }

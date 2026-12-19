@@ -1,6 +1,7 @@
 [org/gnome/desktop/interface]
 color-scheme='prefer-dark'
 gtk-theme='Adwaita-dark'
-font-name='OpenMono Nerd 11'
-document-font-name='OpenMono Nerd 11'
-monospace-font-name='OpenMono Nerd 11'
+accent-color='slate'
+font-name='Maple Mono NF 11'
+document-font-name='Maple Mono NF 11'
+monospace-font-name='Maple Mono NF 11'

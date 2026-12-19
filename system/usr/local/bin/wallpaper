@@ -14,5 +14,5 @@ pkill -x swaybg 2>/dev/null || true
 if [ -f "$saved" ]; then
   setsid -f swaybg -i "$saved" -m fill >/dev/null 2>&1
 else
-  setsid -f swaybg -c '#1e1e2e' >/dev/null 2>&1
+  setsid -f swaybg -c '#121212' >/dev/null 2>&1
 fi

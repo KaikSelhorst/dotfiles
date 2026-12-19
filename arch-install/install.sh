@@ -54,7 +54,7 @@ PACKAGES=(
   # audio
   pipewire pipewire-pulse pipewire-alsa wireplumber rtkit
   # terminal, launcher and fallback font (foot/fuzzel do not render without a font; the main
-  # font, OpenMono Nerd, comes from GitHub, see install_font)
+  # font, Maple Mono NF, comes from GitHub, see install_font)
   foot fuzzel ttf-dejavu
   # color emoji (Discord uses its own; everything else: browser, notifications, terminal)
   noto-fonts-emoji
@@ -101,11 +101,12 @@ PACKAGES=(
 # against this key (also pinned in the PKGBUILD)
 LADYBIRD_KEY=4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE
 
-# System-wide font: OpenMono Nerd (OFL-1.1) straight from the upstream GitHub release, pinned.
-# To update: new version + the release asset's sha256 (GitHub shows it next to the download).
-FONT="OpenMono Nerd"
-OPENMONO_VERSION=1.002
-OPENMONO_SHA256=77ecbe3fa29248543b679f8a9dbb16707074343dfe06fb42bd233fb5d11549ea
+# System-wide font: Maple Mono NF (Maple Mono + Nerd Font icons, OFL-1.1) straight from the
+# upstream GitHub release (subframe7536/maple-font), pinned. To update: new version + the
+# MapleMono-NF.zip sha256 (GitHub shows it next to the download).
+FONT="Maple Mono NF"
+MAPLE_VERSION=7.9
+MAPLE_SHA256=59098b87c895d871635d37680e88000ae2b2b25b55428195b228ec589e35fb89
 LOG=/root/install.log
 DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -386,20 +387,20 @@ install_packages() {
 # Downloaded on the live side and checked against the pinned sha256. Not fatal: without it
 # fontconfig falls back to DejaVu and the warning says what to do.
 install_font() {
-  log "Font: $FONT $OPENMONO_VERSION (GitHub release)"
-  local name="OpenMonoNerd-$OPENMONO_VERSION" tmp
-  local url="https://github.com/anomalyco/openmono/releases/download/v$OPENMONO_VERSION/$name.zip"
+  log "Font: $FONT $MAPLE_VERSION (GitHub release)"
+  local tmp
+  local url="https://github.com/subframe7536/maple-font/releases/download/v$MAPLE_VERSION/MapleMono-NF.zip"
   tmp=$(mktemp -d)
-  if curl -fsSL --retry 3 -o "$tmp/$name.zip" "$url" \
-      && echo "$OPENMONO_SHA256  $tmp/$name.zip" | sha256sum -c --quiet; then
-    bsdtar -xf "$tmp/$name.zip" -C "$tmp"
-    install -Dm644 -t /mnt/usr/share/fonts/OpenMonoNerd "$tmp/$name"/ttf/*.ttf
-    install -Dm644 -t /mnt/usr/share/licenses/openmono-nerd "$tmp/$name/OFL.txt" "$tmp/$name/NERD-FONTS.md"
-    install -Dm644 -t /mnt/usr/share/licenses/openmono-nerd/licenses "$tmp/$name"/licenses/*
+  if curl -fsSL --retry 3 -o "$tmp/MapleMono-NF.zip" "$url" \
+      && echo "$MAPLE_SHA256  $tmp/MapleMono-NF.zip" | sha256sum -c --quiet; then
+    mkdir "$tmp/x"
+    bsdtar -xf "$tmp/MapleMono-NF.zip" -C "$tmp/x"
+    install -Dm644 -t /mnt/usr/share/fonts/MapleMono "$tmp/x"/*.ttf
+    install -Dm644 -t /mnt/usr/share/licenses/maple-mono "$tmp/x/LICENSE.txt"
     chroot_run "fc-cache -f"
   else
     echo "WARNING: $FONT download or checksum failed; DejaVu is used instead. Fix: download $url,"
-    echo "         check it against OPENMONO_SHA256 and copy ttf/*.ttf to /usr/share/fonts/OpenMonoNerd"
+    echo "         check it against MAPLE_SHA256 and copy its *.ttf to /usr/share/fonts/MapleMono"
   fi
   rm -rf "$tmp"
 }

@@ -1,0 +1,5 @@
+[Desktop Entry]
+# hidden from the launcher (pulled in as a dependency, or not meant to be started by hand)
+Type=Application
+Name=lstopo
+NoDisplay=true
