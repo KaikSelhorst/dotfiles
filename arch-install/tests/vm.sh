@@ -73,6 +73,19 @@ qemu_run() { # extra args
     -device qemu-xhci -device usb-kbd -device usb-tablet -device pcie-root-port,id=rp1,chassis=1,slot=1 -device virtio-mouse-pci,id=vmouse,bus=rp1 \
     -serial file:"$SERIAL_LOG" -monitor unix:"$MON",server,nowait -qmp unix:"$VMDIR/qmp.sock",server,nowait \
     -daemonize -pidfile "$PIDFILE" "$@")"
+  grub_kick
+}
+
+# The QEMU window (WSLg) takes the keyboard focus when it opens: any key typed on the desktop then
+# reaches the VM and stops GRUB's countdown, and the boot waits forever in the menu. So each time
+# the firmware starts GRUB (serial log), press Enter on it: the default entry (or grub-reboot's
+# one-shot entry) boots at once, countdown or not. Ends by itself with QEMU (tail --pid).
+grub_kick() {
+  ( tail --pid="$(cat "$PIDFILE")" -n +1 -F "$SERIAL_LOG" 2>/dev/null | while IFS= read -r line; do
+      [[ $line == *'starting Boot'*'"GRUB"'* ]] || continue
+      sleep 2; monitor "sendkey ret" >/dev/null 2>&1 || true
+    done ) </dev/null >/dev/null 2>&1 &
+  disown
 }
 
 wait_ssh() { # user timeout
@@ -429,6 +442,9 @@ check_install_tuning() {
   check "TRIM by btrfs (discard=async in fstab), no fstrim.timer" on_vm 'findmnt -no OPTIONS / | grep -q discard=async && grep -q "discard=async" /etc/fstab && ! systemctl is-enabled -q fstrim.timer'
   check "session.slice (niri, PipeWire) weighted ahead of apps: CPU and IO 500" on_vm 'test "$(systemctl --user show session.slice -p CPUWeight --value)" = 500 && test "$(systemctl --user show session.slice -p IOWeight --value)" = 500 && grep -q app.slice /proc/$(pgrep -x waybar)/cgroup'
   check "makepkg builds with every core (MAKEFLAGS -j\$(nproc))" on_vm 'test "$(bash -c "source /etc/makepkg.conf; for f in /etc/makepkg.conf.d/*.conf; do source \$f; done; echo \$MAKEFLAGS")" = "-j$(nproc)"'
+  check "makepkg: no debug packages (!debug), no *-debug installed" on_vm 'test -z "$(pacman -Qq | grep -- "-debug$")" && bash -c "source /etc/makepkg.conf; for f in /etc/makepkg.conf.d/*.conf; do source \$f; done; [[ \" \${OPTIONS[*]} \" == *\" !debug \"* ]]"'
+  check "JACK through PipeWire (pipewire-jack, no jack2)" on_vm 'pacman -Q pipewire-jack && ! pacman -Q jack2'
+  check "initramfs hooks: no keymap, no fsck" on_vm 'h=$(grep -h ^HOOKS /etc/mkinitcpio.conf.d/hooks.conf) && [[ $h != *keymap* && $h != *fsck* ]]'
   check "pacman cache empty after install" on_vm 'test -z "$(ls -A /var/cache/pacman/pkg)"'
   check "sudoers valid" on_vm 'S visudo -c'
   check "sshd: no passwords, no root" on_vm 'S /usr/bin/sshd -T | grep -qix "passwordauthentication no" && S /usr/bin/sshd -T | grep -qix "permitrootlogin no"'

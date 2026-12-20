@@ -52,8 +52,9 @@ PACKAGES=(
   niri xwayland-satellite xdg-desktop-portal-gnome polkit
   # screen lock and idle lock
   swaylock swayidle
-  # audio
-  pipewire pipewire-pulse pipewire-alsa wireplumber rtkit
+  # audio (pipewire-jack: JACK clients go through PipeWire; otherwise ffmpeg/waybar pull jack2,
+  # a separate server that would sit unused)
+  pipewire pipewire-pulse pipewire-alsa pipewire-jack wireplumber rtkit
   # terminal, launcher and fallback font (foot/fuzzel do not render without a font; the main
   # font, Maple Mono NF, comes from GitHub, see install_font)
   foot fuzzel ttf-dejavu
@@ -366,7 +367,7 @@ partition_disk() {
 }
 
 # Written BEFORE pacstrap: the linux package hook builds the initramfs only once,
-# already with the keymap, amdgpu and no fallback image.
+# already with amdgpu and no fallback image.
 preconfigure_initramfs() {
   log "Pre-configuring initramfs"
   mkdir -p /mnt/etc
