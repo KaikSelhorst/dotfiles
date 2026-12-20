@@ -243,6 +243,8 @@ layout {
 spawn-at-startup "waybar"
 // Wallpaper: ~/.config/wallpaper if it exists, else a solid color (set one with `wallpaper <image>`)
 spawn-at-startup "wallpaper"
+// clipboard history (text and images) for `clipboard` / Mod+Alt+V
+spawn-at-startup "wl-paste" "--watch" "cliphist" "store"
 
 // To run a shell command (with variables, pipes, etc.), use spawn-sh-at-startup:
 // spawn-sh-at-startup "qs -c ~/source/qs/MyAwesomeShell"
@@ -261,6 +263,13 @@ hotkey-overlay {
 // arch-install: apps drop their own title bars (foot's white one, Discord's buttons); niri
 // draws only its border. Close: Mod+Q, maximize: Mod+F, move: Mod+drag.
 prefer-no-csd
+
+// arch-install: macOS-style cursor (apple_cursor, installed by install.sh). niri also exports
+// XCURSOR_THEME/XCURSOR_SIZE to what it starts (Qt, Xwayland apps); GTK reads it from dconf.
+cursor {
+    xcursor-theme "macOS"
+    xcursor-size 24
+}
 
 // You can change the path where screenshots are saved.
 // A ~ at the front will be expanded to the home directory.
@@ -360,7 +369,8 @@ binds {
     // Suggested binds for running programs: terminal, app launcher, screen locker.
     Mod+T hotkey-overlay-title="Open a Terminal: foot" { spawn "foot"; }
     Mod+D hotkey-overlay-title="Run an Application: fuzzel" { spawn "fuzzel"; }
-    Super+Alt+L hotkey-overlay-title="Lock the Screen: swaylock" { spawn "swaylock" "-f" "-c" "000000"; }
+    Super+Alt+L hotkey-overlay-title="Lock the Screen: swaylock" { spawn "swaylock" "-f"; }
+    Mod+Alt+V hotkey-overlay-title="Clipboard History" { spawn "clipboard"; }
 
     // Use spawn-sh to run a shell command. Do this if you need pipes, multiple commands, etc.
     // Note: the entire command goes as a single argument. It's passed verbatim to `sh -c`.
@@ -629,8 +639,8 @@ binds {
 
 // ---- Screen lock ----
 // 10 min idle: lock; 15 min: turn monitors off; before suspend: lock.
-// Super+Alt+L locks immediately.
-spawn-at-startup "swayidle" "-w" "timeout" "600" "swaylock -f -c 000000" "timeout" "900" "niri msg action power-off-monitors" "before-sleep" "swaylock -f -c 000000"
+// Super+Alt+L locks immediately. Colors: the theme's swaylock file (~/.config/swaylock/config).
+spawn-at-startup "swayidle" "-w" "timeout" "600" "swaylock -f" "timeout" "900" "niri msg action power-off-monitors" "before-sleep" "swaylock -f"
 
 // ---- 144 Hz monitor + VRR (FreeSync) ----
 // The output name is only known on the real PC. Run `niri msg outputs`,
@@ -640,8 +650,10 @@ spawn-at-startup "swayidle" "-w" "timeout" "600" "swaylock -f -c 000000" "timeou
 //     variable-refresh-rate on-demand=true
 // }
 
-// ---- Polkit agent: password prompt when an app needs admin rights ----
-spawn-at-startup "/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1"
+// ---- Polkit agent: password prompt (fuzzel, theme colors) when an app needs admin rights ----
+// (systemd-cat: its messages go to the journal, `journalctl --user -t polkit-agent`; niri itself
+// discards what the programs it starts print)
+spawn-at-startup "systemd-cat" "-t" "polkit-agent" "polkit-agent"
 
 // arch-install: this machine's monitors (mode, refresh rate), written by `monitors --apply`
 include "outputs.kdl"

@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""polkit-agent: polkit authentication agent that asks for the password in fuzzel.
+
+Started by niri (spawn-at-startup). When an app needs admin rights (systemctl, a GUI asking for
+root...), polkit calls this agent; it opens fuzzel in password mode, in the theme's colors, with
+the request's text. Escape cancels; a wrong password asks again (up to 3 tries). The password is
+asked for before PAM starts, so cancelling never counts as a failed login (pam_faillock).
+
+It registers on polkit's D-Bus API for the user's session (like polkit-gnome) and checks the
+password through libpolkit-agent (PolkitAgent.Session), i.e. polkit's own setuid helper and PAM:
+the password never leaves this process except to that helper.
+"""
+import os
+import signal
+import sys
+
+import gi
+
+gi.require_version("Polkit", "1.0")
+gi.require_version("PolkitAgent", "1.0")
+from gi.repository import Gio, GLib, Polkit, PolkitAgent  # noqa: E402
+
+OBJECT_PATH = "/org/archinstall/PolkitAgent"
+TRIES = 3
+IFACE = """
+<node>
+  <interface name="org.freedesktop.PolicyKit1.AuthenticationAgent">
+    <method name="BeginAuthentication">
+      <arg type="s" name="action_id" direction="in"/>
+      <arg type="s" name="message" direction="in"/>
+      <arg type="s" name="icon_name" direction="in"/>
+      <arg type="a{ss}" name="details" direction="in"/>
+      <arg type="s" name="cookie" direction="in"/>
+      <arg type="a(sa{sv})" name="identities" direction="in"/>
+    </method>
+    <method name="CancelAuthentication">
+      <arg type="s" name="cookie" direction="in"/>
+    </method>
+  </interface>
+</node>
+"""
+
+
+def log(msg):
+    print(f"polkit-agent: {msg}", file=sys.stderr, flush=True)
+
+
+def pick_identity(identities):
+    """The user's own account when polkit offers it, else the first admin (wheel) account."""
+    users = [(kind, d["uid"]) for kind, d in identities if kind == "unix-user" and "uid" in d]
+    if not users:
+        return None
+    uid = next((u for _, u in users if u == os.getuid()), users[0][1])
+    return Polkit.UnixUser.new(uid)
+
+
+class Request:
+    """One BeginAuthentication call: prompts in fuzzel until success, cancel or TRIES failures.
+
+    The password is asked for BEFORE PAM starts (PolkitAgent.Session.initiate): Escape, or polkit
+    cancelling the request, then never reaches PAM, so pam_faillock counts only real wrong
+    passwords (3 of them lock the account for 10 minutes, sudo and swaylock included)."""
+
+    def __init__(self, agent, invocation, message, cookie, identity):
+        self.agent, self.invocation = agent, invocation
+        self.message, self.cookie, self.identity = message, cookie, identity
+        self.tries, self.note = 0, ""
+        self.session = self.fuzzel = self.password = None
+        self.done = False
+
+    def start(self):
+        self.tries += 1
+        self.ask(echo_on=False, then=self.authenticate)
+
+    def ask(self, echo_on, then):
+        """fuzzel with the request's text; `then(answer)` gets the typed text (Escape: cancel)."""
+        user = self.identity.get_name() or str(self.identity.get_uid())
+        header = self.message if not self.note else f"{self.note} | {self.message}"
+        # --prompt-only: no list, no stdin; --mesg: the request's text above the input
+        argv = ["fuzzel", "--dmenu", "--width=60", f"--prompt-only={user} password › ",
+                f"--mesg={header}", "--mesg-mode=wrap"]
+        if not echo_on:
+            argv.append("--password")
+        try:
+            self.fuzzel = Gio.Subprocess.new(
+                argv, Gio.SubprocessFlags.STDIN_PIPE | Gio.SubprocessFlags.STDOUT_PIPE)
+        except GLib.Error as e:
+            log(f"cannot start fuzzel: {e.message}")
+            self.cancel()
+            return
+        self.fuzzel.communicate_utf8_async("", None, self.on_answer, then)
+
+    def on_answer(self, proc, result, then):
+        try:
+            _ok, out, _err = proc.communicate_utf8_finish(result)
+        except GLib.Error:
+            out = None
+        self.fuzzel = None
+        if self.done:
+            return
+        if not proc.get_successful() or out is None:   # Escape / closed: the user cancelled
+            self.cancel()
+            return
+        then(out.rstrip("\n"))
+
+    def authenticate(self, password):
+        """PAM starts only now, with the password already typed."""
+        self.password, self.note = password, ""
+        self.session = PolkitAgent.Session.new(self.identity, self.cookie)
+        self.session.connect("request", self.on_request)
+        self.session.connect("show-error", lambda _s, text: self.set_note(text))
+        self.session.connect("show-info", lambda _s, text: self.set_note(text))
+        self.session.connect("completed", self.on_completed)
+        self.session.initiate()
+
+    def set_note(self, text):
+        self.note = text.strip()
+
+    def on_request(self, session, prompt, echo_on):
+        if session is not self.session or self.done:
+            return
+        if self.password is not None and not echo_on:    # PAM's password question
+            password, self.password = self.password, None
+            session.response(password)
+        else:                                            # anything else PAM asks: ask the user
+            self.note = prompt.strip().rstrip(":")
+            self.ask(echo_on, then=lambda answer: session.response(answer))
+
+    def on_completed(self, session, gained):
+        if self.done or session is not self.session:
+            return
+        self.session = self.password = None
+        if gained:
+            self.finish()
+        elif self.tries < TRIES:
+            self.note = "wrong password, try again"
+            self.start()
+        else:
+            self.cancel()
+
+    def cancel(self):
+        # finish first: session.cancel() emits "completed" (not gained) at once, which must not
+        # count as a wrong password and prompt again
+        self.finish(cancelled=True)
+        if self.fuzzel:
+            self.fuzzel.force_exit()
+        if self.session:
+            self.session.cancel()
+
+    def finish(self, cancelled=False):
+        if self.done:
+            return
+        self.done = True
+        self.password = None
+        self.agent.requests.pop(self.cookie, None)
+        if cancelled:
+            self.invocation.return_dbus_error(
+                "org.freedesktop.PolicyKit1.Error.Cancelled", "authentication cancelled")
+        else:
+            self.invocation.return_value(None)
+
+
+class Agent:
+    def __init__(self):
+        self.requests = {}
+        self.bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        node = Gio.DBusNodeInfo.new_for_xml(IFACE)
+        self.bus.register_object(OBJECT_PATH, node.interfaces[0], self.on_call, None, None)
+        # the user's graphical session (niri runs as a user service, outside the logind session
+        # scope: polkit maps the process to the user's display session)
+        subject = Polkit.UnixSession.new_for_process_sync(os.getpid(), None)
+        authority = Polkit.Authority.get_sync(None)
+        authority.register_authentication_agent_sync(subject, "en_US.UTF-8", OBJECT_PATH, None)
+        log(f"registered for session {subject.get_session_id()}")
+
+    def on_call(self, _bus, _sender, _path, _iface, method, params, invocation):
+        if method == "BeginAuthentication":
+            _action, message, _icon, _details, cookie, identities = params.unpack()
+            identity = pick_identity(identities)
+            if identity is None:
+                invocation.return_dbus_error(
+                    "org.freedesktop.PolicyKit1.Error.Failed", "no unix-user identity offered")
+                return
+            req = Request(self, invocation, message, cookie, identity)
+            self.requests[cookie] = req
+            req.start()
+        elif method == "CancelAuthentication":
+            (cookie,) = params.unpack()
+            req = self.requests.get(cookie)
+            if req:
+                req.cancel()
+            invocation.return_value(None)
+
+
+def main():
+    loop = GLib.MainLoop()
+    try:   # GLibUnix (PyGObject 3.52+), GLib.unix_signal_add before that
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+        add_signal = GLibUnix.signal_add
+    except (ValueError, ImportError):
+        add_signal = GLib.unix_signal_add
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        add_signal(GLib.PRIORITY_DEFAULT, sig, loop.quit)
+    try:
+        Agent()
+    except GLib.Error as e:
+        sys.exit(f"polkit-agent: cannot register with polkit: {e.message}")
+    loop.run()
+
+
+if __name__ == "__main__":
+    main()

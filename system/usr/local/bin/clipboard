@@ -1,0 +1,15 @@
+#!/bin/sh
+# clipboard: the clipboard history (cliphist, filled by niri's `wl-paste --watch cliphist store`).
+# Without arguments: pick an entry in fuzzel and copy it back (then Ctrl+V). Bound to Mod+Alt+V.
+# clipboard --wipe: clears the history (~/.cache/cliphist, outside the snapshots).
+# Copies marked sensitive by password managers are not stored (cliphist honors CLIPBOARD_STATE).
+set -eu
+case "${1:-}" in
+  "") ;;
+  --wipe) cliphist wipe; echo "clipboard history cleared"; exit 0 ;;
+  *) echo "usage: clipboard [--wipe]" >&2; exit 2 ;;
+esac
+# cliphist lines are "<id>\t<preview>": show the preview, hand the whole line to decode
+sel=$(cliphist list | fuzzel --dmenu --prompt "clipboard › " --with-nth 2) || exit 0
+[ -n "$sel" ] || exit 0
+printf '%s\n' "$sel" | cliphist decode | wl-copy

@@ -78,12 +78,16 @@ if [[ ! -f $outs ]]; then
 fi
 
 # Theme (`theme` command): ~/.config/themes/current links to the active one. A re-run keeps the
-# user's choice; mono when there is none yet (or it no longer exists). Zed reads it through a link.
+# user's choice; mono when there is none yet (or it no longer exists). Zed and swaylock read it
+# through a link.
 cur="$HOME_DIR/.config/themes/current"
 if [[ ! -d $cur ]]; then ln -sfn mono "$cur"; chown -h "$uid:$gid" "$cur"; fi
 [[ -d $HOME_DIR/.config/zed/themes ]] || install -d -o "$uid" -g "$gid" -m 755 "$HOME_DIR/.config/zed/themes"
 ln -sfn ../../themes/current/zed.json "$HOME_DIR/.config/zed/themes/dotfiles.json"
 chown -h "$uid:$gid" "$HOME_DIR/.config/zed/themes/dotfiles.json"
+[[ -d $HOME_DIR/.config/swaylock ]] || install -d -o "$uid" -g "$gid" -m 755 "$HOME_DIR/.config/swaylock"
+ln -sfn ../themes/current/swaylock "$HOME_DIR/.config/swaylock/config"
+chown -h "$uid:$gid" "$HOME_DIR/.config/swaylock/config"
 
 log "Checking"
 in_root "nft -c -f /etc/nftables.conf"
@@ -91,8 +95,9 @@ in_root "visudo -c >/dev/null"
 in_root "python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' /usr/local/bin/ptt-daemon"
 in_root "python3 -c 'import json, sys; json.load(open(sys.argv[1]))' '$home_rel/.config/waybar/config.jsonc'"
 in_root "sudo -u '$TARGET_USER' niri validate -c '$home_rel/.config/niri/config.kdl'"
-[[ -x $ROOT/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1 ]] \
-  || die "polkit agent missing (niri config starts it): pacman -S polkit-gnome"
+in_root "python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' /usr/local/bin/polkit-agent"
+in_root "python3 -c 'import gi; gi.require_version(\"PolkitAgent\", \"1.0\"); from gi.repository import PolkitAgent'" \
+  || die "polkit agent cannot load (niri config starts it): pacman -S python-gobject polkit"
 
 log "Applying"
 in_root "dconf update"

@@ -1,5 +1,6 @@
 #!/bin/sh
 # Pause/resume push-to-talk. Paused: Discord's mic always on. Resumed: muted until the button is held.
+set -eu
 flag="${XDG_RUNTIME_DIR:?}/ptt-off"
 if [ -e "$flag" ]; then
     rm -f "$flag"

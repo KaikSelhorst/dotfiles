@@ -1,0 +1,25 @@
+# swaylock (~/.config/swaylock/config links here): solid background, the ring in the theme's greys;
+# a wrong password inverts the circle (light inside, dark text), like the other alerts
+color=121212
+font=Maple Mono NF
+indicator-idle-visible
+indicator-radius=90
+indicator-thickness=6
+show-failed-attempts
+ignore-empty-password
+inside-color=121212
+inside-clear-color=121212
+inside-ver-color=121212
+inside-wrong-color=d4d4d4
+ring-color=3a3a3a
+ring-clear-color=7a7a7a
+ring-ver-color=d4d4d4
+ring-wrong-color=f5f5f5
+key-hl-color=f5f5f5
+bs-hl-color=7a7a7a
+line-uses-inside
+separator-color=00000000
+text-color=d4d4d4
+text-clear-color=d4d4d4
+text-ver-color=d4d4d4
+text-wrong-color=121212

@@ -1,0 +1,3 @@
+# Fallback cursor for anything that ignores XCURSOR_THEME and gsettings (old X11 apps)
+[Icon Theme]
+Inherits=macOS

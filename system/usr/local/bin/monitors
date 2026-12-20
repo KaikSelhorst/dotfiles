@@ -10,7 +10,11 @@
 niri alone uses the monitor's "preferred" mode, which on many 144 Hz monitors is 60 Hz.
 outputs.kdl is this machine's own file (not in the dotfiles); config.kdl includes it.
 """
-import json, os, shutil, subprocess, sys
+import json
+import os
+import shutil
+import subprocess
+import sys
 
 OUT = os.path.expanduser("~/.config/niri/outputs.kdl")
 
@@ -36,7 +40,8 @@ def model(o):
 
 def main(argv):
     if any(a in ("-h", "--help") for a in argv):
-        print(__doc__.strip()); return 0
+        print(__doc__.strip())
+        return 0
     outs = outputs()
     if "--apply" not in argv:
         for name, o in sorted(outs.items()):
@@ -62,11 +67,18 @@ def main(argv):
         f.write("\n".join(lines))
     old = None
     if os.path.exists(OUT):
-        old = OUT + ".bak"; shutil.copy2(OUT, old)
+        old = OUT + ".bak"
+        shutil.copy2(OUT, old)
     os.replace(new, OUT)
     if subprocess.run(["niri", "validate"], capture_output=True).returncode:
-        if old: os.replace(old, OUT)
+        # put back the previous file, or none: config.kdl must never include a file niri rejects
+        if old:
+            os.replace(old, OUT)
+        else:
+            os.remove(OUT)
         sys.exit("niri rejected the new outputs.kdl; the previous one was kept")
+    if old:
+        os.remove(old)
     subprocess.run(["niri", "msg", "action", "load-config-file"], capture_output=True)
     print(open(OUT).read().strip())
     return 0

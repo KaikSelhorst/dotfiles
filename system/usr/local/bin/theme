@@ -2,11 +2,11 @@
 # theme [name]: switches the desktop's colors. Without a name: lists the themes (* = current).
 # A theme is a folder in ~/.config/themes (from ~/.dotfiles/home/.config/themes): one file per app,
 # included by that app's config through ~/.config/themes/current, a link to the active theme.
-# Applied at once: waybar, mako, niri, fuzzel, wallpaper, GTK accent, Zed. New windows only: foot
-# and fish (already open terminals keep their colors).
+# Applied at once: waybar, mako, niri, fuzzel, wallpaper, GTK accent, Zed; swaylock at the next
+# lock. New windows only: foot and fish (already open terminals keep their colors).
 set -eu
 dir="$HOME/.config/themes"
-need="waybar.css foot.ini fuzzel.ini mako niri.kdl fish.fish zed.json gtk-accent"
+need="waybar.css foot.ini fuzzel.ini mako niri.kdl fish.fish zed.json gtk-accent swaylock"
 [ "$(id -u)" -ne 0 ] || { echo "run it as your user, not root" >&2; exit 1; }
 current=$(basename "$(readlink "$dir/current" 2>/dev/null)" 2>/dev/null || true)
 
@@ -27,6 +27,8 @@ done
 ln -sfn "$name" "$dir/current"
 mkdir -p "$HOME/.config/zed/themes"
 ln -sfn ../../themes/current/zed.json "$HOME/.config/zed/themes/dotfiles.json"
+mkdir -p "$HOME/.config/swaylock"
+ln -sfn ../themes/current/swaylock "$HOME/.config/swaylock/config"
 echo "theme: $name"
 
 # Reload what is running (nothing to do outside a session, e.g. from setup.sh)

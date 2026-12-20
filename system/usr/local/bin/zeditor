@@ -3,4 +3,5 @@
 # which wakes Xwayland (~65 MB) for nothing. /usr/local/bin comes first in PATH, so the launcher
 # entry (Exec=zeditor) and the terminal both get this. Zed's own terminal gets DISPLAY back
 # (settings.json: terminal.env), so X11 apps started from it still work.
+set -eu
 exec env -u DISPLAY /usr/bin/zeditor "$@"

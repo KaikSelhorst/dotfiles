@@ -1,5 +1,7 @@
 #!/bin/sh
-# waybar module (JSON): pending updates and security fixes; empty text hides the module
+# waybar module (JSON): pending updates and security fixes; empty text hides the module.
+# No set -e on purpose: any probe may fail (offline, no paru) and the module must still print JSON.
+set -u
 repo=$(checkupdates 2>/dev/null | wc -l)
 aur=0; command -v paru >/dev/null && aur=$(paru -Qua 2>/dev/null | wc -l)
 flat=$(flatpak remote-ls --updates --system --columns=application 2>/dev/null | wc -l)

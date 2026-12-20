@@ -7,5 +7,6 @@ Files of a theme (all of them are required, `theme` checks):
   niri.kdl     layout { focus-ring { ... } }, merged into niri's config
   fish.fish    syntax colors + the prompt's colors (new shells)
   zed.json     Zed theme named "Dotfiles"
+  swaylock     lock screen colors (~/.config/swaylock/config links here)
   gtk-accent   GTK/libadwaita accent: blue teal green yellow orange red pink purple slate
   wallpaper.*  optional: shown unless you set your own with `wallpaper <image>`

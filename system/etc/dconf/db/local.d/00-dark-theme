@@ -5,3 +5,5 @@ accent-color='slate'
 font-name='Maple Mono NF 11'
 document-font-name='Maple Mono NF 11'
 monospace-font-name='Maple Mono NF 11'
+cursor-theme='macOS'
+cursor-size=24

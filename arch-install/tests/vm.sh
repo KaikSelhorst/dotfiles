@@ -97,12 +97,28 @@ wait_ssh() { # user timeout
   log "timeout waiting for SSH ($user)"; return 1
 }
 
+# Helpers every script run on the installed system gets (vm_ssh as the test user):
+#   S cmd...   sudo with the test password
+#   session    loads the niri session's environment (Wayland, X11, D-Bus, niri IPC), for commands
+#              that talk to the desktop: ssh logins do not have it
+REMOTE_LIB=$(cat <<'EOS'
+S() { printf '%s\n' "$TEST_PASS" | sudo -S -p '' "$@"; }
+session() {
+  local l
+  while IFS= read -r l; do export "$l"; done < <(systemctl --user show-environment \
+    | grep -E '^(WAYLAND_DISPLAY|DISPLAY|XDG_DATA_DIRS|DBUS_SESSION_BUS_ADDRESS)=')
+  NIRI_SOCKET=$(ls /run/user/"$(id -u)"/niri.*.sock 2>/dev/null | head -n 1)
+  export NIRI_SOCKET
+}
+EOS
+)
+
 # The user's login shell is fish: send the command to bash over stdin so checks use bash syntax
-# On the installed system the remote script also gets S, i.e. sudo with the test password.
 vm_ssh() {
   local user=$1; shift
   local prelude=""
-  [[ $user == root ]] || prelude="S() { printf '%s\\n' '$TEST_PASS' | sudo -S -p '' \"\$@\"; }"
+  [[ $user == root ]] || prelude="TEST_PASS='$TEST_PASS'
+$REMOTE_LIB"
   ssh "${SSH_OPTS[@]}" "$user@127.0.0.1" 'exec bash -s' <<<"$prelude
 $*"
 }
@@ -133,7 +149,7 @@ screenshot() { # file.png
 # niri's own screenshot of the session (QEMU's screendump has no surface to read with virgl),
 # copied to $VMDIR/shots/<name>.png. Needs VM_GPU=gl: without a GPU niri has no output.
 niri_shot() { # name
-  on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); rm -f ~/Documents/Screenshots/*.png
+  on_vm 'session; rm -f ~/Documents/Screenshots/*.png
 niri msg action screenshot-screen >/dev/null || exit 1
 for i in $(seq 10); do f=$(ls ~/Documents/Screenshots/*.png 2>/dev/null | head -n 1); [ -n "$f" ] && break; sleep 1; done
 [ -n "$f" ] && sleep 1 && base64 -w0 "$f"' | base64 -d > "$VMDIR/shots/$1.png"
@@ -246,7 +262,7 @@ check_session() {
   check "niri process" on_vm 'pgrep -x niri'
   check "xwayland-satellite (X11 :0)" on_vm 'test -S /tmp/.X11-unix/X0'
   if [[ $VM_GPU == gl ]]; then
-    check "niri drives a monitor (virgl 3D GPU)" on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); niri msg outputs | grep -q "Current mode"'
+    check "niri drives a monitor (virgl 3D GPU)" on_vm 'session; niri msg outputs | grep -q "Current mode"'
     sleep 3
     check "niri screenshot of the session -> shots/validate-niri.png" niri_shot validate-niri
   else
@@ -268,22 +284,54 @@ check_audio() {
 
 # locale, git, fish, mise
 check_shell_dev() {
-  check "locale en_US + us keyboard (console, X11)" on_vm 'localectl | grep -q "LANG=en_US.UTF-8" && localectl | grep -q "VC Keymap: us" && localectl | grep -q "X11 Layout: us"'
+  check "locale en_US + us keyboard (console, X11)" on_vm '
+      localectl | grep -q "LANG=en_US.UTF-8" &&
+      localectl | grep -q "VC Keymap: us" &&
+      localectl | grep -q "X11 Layout: us"'
   check "niri xkb layout us" on_vm 'grep -q "layout \"us\"" ~/.config/niri/config.kdl'
   check "git + base-devel installed" on_vm 'pacman -Q git base-devel && command -v makepkg gcc make'
-  check "git identity configured" on_vm 'test "$(git config --global user.name)" = "Test User" && test "$(git config --global user.email)" = test@example.com && test "$(git config --global init.defaultBranch)" = main'
+  check "git identity configured" on_vm '
+      test "$(git config --global user.name)" = "Test User" &&
+      test "$(git config --global user.email)" = test@example.com &&
+      test "$(git config --global init.defaultBranch)" = main'
   check "login shell is fish" on_vm 'test "$(getent passwd "$USER" | cut -d: -f7)" = /usr/bin/fish && grep -qx /usr/bin/fish /etc/shells'
-  check "fish config loads clean (z, fzf, eza/bat aliases)" on_vm 'out=$(fish -i -c "functions -q z zi ls ll cat fzf_key_bindings; and echo ok" 2>&1) && test "$out" = ok'
+  check "fish config loads clean (z, fzf, eza/bat aliases)" on_vm '
+      out=$(fish -i -c "functions -q z zi ls ll cat fzf_key_bindings; and echo ok" 2>&1) &&
+      test "$out" = ok'
   check "fish prompt shows git branch" on_vm 'mkdir -p /tmp/g && cd /tmp/g && git init -q && fish -i -c "fish_prompt" 2>/dev/null | grep -q main'
-  check "fish: minimal monochrome prompt (dir, branch, ›; exit code only on failure)" on_vm 'p=$(cd /tmp/g && fish -i -c "fish_prompt" 2>/dev/null | sed "s/\x1b\[[0-9;]*m//g") && test "$p" = "/t/g main › " && f=$(cd /tmp/g && fish -i -c "false; fish_prompt" 2>/dev/null | sed "s/\x1b\[[0-9;]*m//g") && test "$f" = "/t/g main 1 › " && test "$(fish -i -c "echo \$fish_color_error" 2>/dev/null)" = "f5f5f5 --underline"'
+  check "fish: minimal monochrome prompt (dir, branch, ›; exit code only on failure)" on_vm '
+      p=$(cd /tmp/g && fish -i -c "fish_prompt" 2>/dev/null | sed "s/\x1b\[[0-9;]*m//g") &&
+      test "$p" = "/t/g main › " &&
+      f=$(cd /tmp/g && fish -i -c "false; fish_prompt" 2>/dev/null | sed "s/\x1b\[[0-9;]*m//g") &&
+      test "$f" = "/t/g main 1 › " &&
+      test "$(fish -i -c "echo \$fish_color_error" 2>/dev/null)" = "f5f5f5 --underline"'
   check "mise installed and activated in fish" on_vm 'mise --version && test "$(fish -i -c "echo \$MISE_SHELL" 2>/dev/null)" = fish'
   check "eza, bat, fzf, zoxide installed" on_vm 'pacman -Q fish fzf zoxide eza bat'
   check "EDITOR=nano in the login env, git uses it" on_vm 'test "$EDITOR" = nano && test "$VISUAL" = nano && test "$(git var GIT_EDITOR)" = nano'
   check "sudo default editor is nano (visudo/sudoedit)" on_vm 'S sudo -l | grep -q "editor=/usr/bin/nano"'
   check "claude code installed, runs from fish" on_vm 'test -x ~/.local/bin/claude && fish -c "claude --version"'
-  check "claude config dir is ~/.ai/claude (fish + niri session)" on_vm 'test "$(fish -c "echo \$CLAUDE_CONFIG_DIR")" = "$HOME/.ai/claude" && systemctl --user show-environment | grep -qx "CLAUDE_CONFIG_DIR=$HOME/.ai/claude"'
-  check "claude settings in ~/.ai/claude, nothing in ~/.claude" on_vm 'python3 -c "import json,os;assert json.load(open(os.path.expanduser(\"~/.ai/claude/settings.json\")))[\"model\"]==\"opus\"" && test -O ~/.ai/claude/settings.json && test ! -e ~/.claude && test ! -e ~/.claude.json'
-  check "archives: zip/unzip and 7z round-trip" on_vm 'd=$(mktemp -d) && cd "$d" && echo hi > a.txt && zip -q t.zip a.txt && 7z a -bso0 t.7z a.txt && rm a.txt && unzip -q t.zip && grep -qx hi a.txt && rm a.txt && 7z x -bso0 t.7z && grep -qx hi a.txt && cd / && rm -rf "$d"'
+  check "claude config dir is ~/.ai/claude (fish + niri session)" on_vm '
+      test "$(fish -c "echo \$CLAUDE_CONFIG_DIR")" = "$HOME/.ai/claude" &&
+      systemctl --user show-environment | grep -qx "CLAUDE_CONFIG_DIR=$HOME/.ai/claude"'
+  check "claude settings in ~/.ai/claude, nothing in ~/.claude" on_vm '
+      python3 -c "import json,os;assert json.load(open(os.path.expanduser(\"~/.ai/claude/settings.json\")))[\"model\"]==\"opus\"" &&
+      test -O ~/.ai/claude/settings.json &&
+      test ! -e ~/.claude &&
+      test ! -e ~/.claude.json'
+  check "archives: zip/unzip and 7z round-trip" on_vm '
+      d=$(mktemp -d) &&
+      cd "$d" &&
+      echo hi > a.txt &&
+      zip -q t.zip a.txt &&
+      7z a -bso0 t.7z a.txt &&
+      rm a.txt &&
+      unzip -q t.zip &&
+      grep -qx hi a.txt &&
+      rm a.txt &&
+      7z x -bso0 t.7z &&
+      grep -qx hi a.txt &&
+      cd / &&
+      rm -rf "$d"'
   check "man + less work (MANPAGER via bat)" on_vm 'pacman -Q less man-db man-pages && man -w ls && echo x | less -F >/dev/null'
 }
 
@@ -329,7 +377,14 @@ sleep 2; r=$(/tmp/mute_of Discord); systemctl --user start ptt; sleep 3; test "$
   check "paused + Discord reopened -> mic live (no stale mute)" on_vm 'ptt-toggle >/dev/null; pkill -f discord.wav; sleep 1
 setsid -f pw-record -P "{ application.name = \"Discord\" application.process.binary = \"Discord\" }" /tmp/discord.wav >/dev/null 2>&1
 sleep 3; r=$(/tmp/mute_of Discord); ptt-toggle >/dev/null; sleep 2; test "$r" = LIVE && test "$(/tmp/mute_of Discord)" = MUTED'
-  check "stopping ptt.service unmutes Discord" on_vm 'systemctl --user stop ptt; sleep 2; r=$(/tmp/mute_of Discord); systemctl --user start ptt; sleep 3; test "$r" = LIVE && test "$(/tmp/mute_of Discord)" = MUTED'
+  check "stopping ptt.service unmutes Discord" on_vm '
+      systemctl --user stop ptt;
+      sleep 2;
+      r=$(/tmp/mute_of Discord);
+      systemctl --user start ptt;
+      sleep 3;
+      test "$r" = LIVE &&
+      test "$(/tmp/mute_of Discord)" = MUTED'
   # mouse unplugged while the button is held: the mic must close again
   ( press_side 8 >/dev/null 2>&1 & )
   sleep 2
@@ -342,87 +397,289 @@ sleep 3; r=$(/tmp/mute_of Discord); ptt-toggle >/dev/null; sleep 2; test "$r" = 
   check "replugged mouse is watched again" on_vm 'journalctl --user -u ptt -b --no-pager | sed -n "/lost/,\$p" | grep -q "watching.*Virtio"'
   on_vm 'pkill -x pw-record' || true
   check "keyboards not readable by user" on_vm 'for d in /dev/input/by-path/*kbd*; do test -r "$(readlink -f "$d")" && exit 1; done; true'
-  check "niri config: MouseBack swallowed + toggle bind, owned by user" on_vm 'grep -q "MouseBack { spawn \"true\"; }" ~/.config/niri/config.kdl && grep -q "Mod+Shift+M.*ptt-toggle" ~/.config/niri/config.kdl && test -O ~/.config/niri/config.kdl'
+  check "niri config: MouseBack swallowed + toggle bind, owned by user" on_vm '
+      grep -q "MouseBack { spawn \"true\"; }" ~/.config/niri/config.kdl &&
+      grep -q "Mod+Shift+M.*ptt-toggle" ~/.config/niri/config.kdl &&
+      test -O ~/.config/niri/config.kdl'
+}
+
+# the admin password prompt end to end: a request (pkcheck, as an app would) opens fuzzel; Escape
+# cancels it, a wrong password asks again, the right one authorizes. Last, since polkit then keeps
+# the authorization for a few minutes (auth_admin_keep)
+pk_request() { # starts an interactive polkit request on the VM; its exit code lands in /tmp/pk.rc
+  on_vm 'rm -f /tmp/pk.rc
+setsid -f sh -c "pkcheck --action-id org.freedesktop.systemd1.manage-units --process \$(pgrep -xo niri) --allow-user-interaction; echo \$? > /tmp/pk.rc" >/dev/null 2>&1' || true
+  sleep 3
+}
+check_polkit_prompt() {
+  pk_request
+  check "polkit prompt: a request opens fuzzel (password mode)" on_vm 'pgrep -ax fuzzel | grep -q -- --password'
+  monitor "sendkey esc" >/dev/null; sleep 3
+  check "polkit prompt: Escape cancels (not authorized, prompt gone)" on_vm 'test -s /tmp/pk.rc && test "$(cat /tmp/pk.rc)" != 0 && ! pgrep -x fuzzel'
+  # pam_faillock locks the account (sudo, swaylock too) after 3 failures: a cancel must not be one
+  check "polkit prompt: cancelling (Escape, polkit timeout) is not a failed login (faillock clean)" on_vm 'test -z "$(S faillock --user "$USER" | tail -n +3)"'
+  pk_request
+  if [[ $VM_GPU == gl ]]; then check "screenshot of the password prompt -> shots/validate-polkit.png" niri_shot validate-polkit; fi
+  type_text wrongpass; sleep 4
+  check "polkit prompt: a wrong password asks again" on_vm 'pgrep -ax fuzzel | grep -q -- --password && test ! -e /tmp/pk.rc'
+  type_text "$TEST_PASS"; sleep 4
+  check "polkit prompt: the right password authorizes" on_vm 'test "$(cat /tmp/pk.rc)" = 0 && ! pgrep -x fuzzel'
+  check "polkit prompt: success clears the wrong attempt (faillock clean)" on_vm 'test -z "$(S faillock --user "$USER" | tail -n +3)"'
 }
 
 # waybar and dark theme
 check_desktop() {
   check "waybar running (started by niri)" on_vm 'pgrep -x waybar'
   # minimal bar: the ptt module prints nothing (hidden) while push-to-talk is on, "ptt off" when paused
-  check "waybar minimal: no cpu/ram/network/title, ptt shown only when paused" on_vm 'c=~/.config/waybar/config.jsonc; ! grep -qE "\"(cpu|memory|network|niri/window)\"" $c && e=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))[\"custom/ptt\"][\"exec\"])" $c) && test -z "$(sh -c "$e")" && : > "$XDG_RUNTIME_DIR/ptt-off" && test "$(sh -c "$e")" = "ptt off"; r=$?; rm -f "$XDG_RUNTIME_DIR/ptt-off"; exit $r'
+  check "waybar minimal: no cpu/ram/network/title, ptt shown only when paused" on_vm '
+      c=~/.config/waybar/config.jsonc;
+      ! grep -qE "\"(cpu|memory|network|niri/window)\"" $c &&
+      e=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))[\"custom/ptt\"][\"exec\"])" $c) &&
+      test -z "$(sh -c "$e")" &&
+      : > "$XDG_RUNTIME_DIR/ptt-off" &&
+      test "$(sh -c "$e")" = "ptt off";
+      r=$?;
+      rm -f "$XDG_RUNTIME_DIR/ptt-off";
+      exit $r'
   # theme: a test theme (copy of mono, red focus ring) is switched to and back; configs follow the link
-  check "theme: mono is current, lists themes, switches (niri, zed link) and back" on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock) WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); test "$(readlink ~/.config/themes/current)" = mono && theme | grep -qx "\* mono" && cp -r ~/.config/themes/mono ~/.config/themes/vmtest && sed -i "s/#d4d4d4/#ff0000/" ~/.config/themes/vmtest/niri.kdl && theme vmtest && test "$(readlink ~/.config/themes/current)" = vmtest && grep -q ff0000 ~/.config/themes/current/niri.kdl && niri validate && test -f ~/.config/zed/themes/dotfiles.json && theme nosuch 2>/dev/null; r=$?; theme mono >/dev/null; rm -rf ~/.config/themes/vmtest; test $r -ne 0 && test "$(readlink ~/.config/themes/current)" = mono && pgrep -x waybar >/dev/null && pgrep -x swaybg >/dev/null'
-  check "monochrome theme: foot and fuzzel configs valid, GTK accent slate" on_vm 'fuzzel --check-config && foot --check-config && gsettings get org.gnome.desktop.interface accent-color | grep -q slate'
+  check "theme: mono is current, lists themes, switches (niri, zed link) and back" on_vm '
+      session;
+      test "$(readlink ~/.config/themes/current)" = mono &&
+      theme | grep -qx "\* mono" &&
+      cp -r ~/.config/themes/mono ~/.config/themes/vmtest &&
+      sed -i "s/#d4d4d4/#ff0000/" ~/.config/themes/vmtest/niri.kdl &&
+      theme vmtest &&
+      test "$(readlink ~/.config/themes/current)" = vmtest &&
+      grep -q ff0000 ~/.config/themes/current/niri.kdl &&
+      niri validate &&
+      test -f ~/.config/zed/themes/dotfiles.json &&
+      theme nosuch 2>/dev/null;
+      r=$?;
+      theme mono >/dev/null;
+      rm -rf ~/.config/themes/vmtest;
+      test $r -ne 0 &&
+      test "$(readlink ~/.config/themes/current)" = mono &&
+      pgrep -x waybar >/dev/null &&
+      pgrep -x swaybg >/dev/null'
+  check "monochrome theme: foot and fuzzel configs valid, GTK accent slate" on_vm '
+      fuzzel --check-config &&
+      foot --check-config &&
+      gsettings get org.gnome.desktop.interface accent-color | grep -q slate'
   check "launcher hides dependency apps (lstopo, qv4l2, xgps, foot server/client)" on_vm 'for f in footclient foot-server lstopo qv4l2 qvidcap xgps xgpsspeed; do grep -qx NoDisplay=true ~/.local/share/applications/$f.desktop || exit 1; done'
-  check "audio mixer: volume click opens wiremix floating, second click closes it" on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); niri msg action spawn -- audio-mixer; sleep 3; w=$(niri msg -j windows | python3 -c "import json,sys;print(sum(1 for w in json.load(sys.stdin) if w[\"app_id\"]==\"audio-mixer\" and w[\"is_floating\"]))"); pgrep -x wiremix >/dev/null && test "$w" = 1 && niri msg action spawn -- audio-mixer && sleep 2 && ! pgrep -x wiremix'
+  check "audio mixer: volume click opens wiremix floating, second click closes it" on_vm '
+      session;
+      niri msg action spawn -- audio-mixer;
+      sleep 3;
+      w=$(niri msg -j windows | python3 -c "import json,sys;print(sum(1 for w in json.load(sys.stdin) if w[\"app_id\"]==\"audio-mixer\" and w[\"is_floating\"]))");
+      pgrep -x wiremix >/dev/null &&
+      test "$w" = 1 &&
+      niri msg action spawn -- audio-mixer &&
+      sleep 2 &&
+      ! pgrep -x wiremix'
   # the VM has no Vulkan device, so Zed itself is not started here; the real PC uses vulkan-radeon
-  check "zed installed (zeditor), settings: Maple Mono NF, no telemetry, updates from pacman" on_vm 'zeditor --version && python3 -c "import json,sys;s=json.load(open(sys.argv[1]));assert s[\"buffer_font_family\"]==\"Maple Mono NF\" and s[\"auto_update\"] is False and s[\"telemetry\"]==dict(diagnostics=False,metrics=False)" ~/.config/zed/settings.json'
-  check "monitors: lists the outputs, --apply writes outputs.kdl (native mode, best refresh), niri valid" on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); cp ~/.config/niri/outputs.kdl /tmp/outputs.kdl; monitors | grep -q "best" && monitors --apply >/dev/null && grep -qE "^output \"[^\"]+\" \{" ~/.config/niri/outputs.kdl && grep -qE "mode \"[0-9]+x[0-9]+@[0-9.]+\"" ~/.config/niri/outputs.kdl && niri validate; r=$?; cp /tmp/outputs.kdl ~/.config/niri/outputs.kdl; niri msg action load-config-file; exit $r'
-  check "zed does not wake Xwayland (zeditor wrapper drops DISPLAY; its terminal gets it back)" on_vm 'test "$(command -v zeditor)" = /usr/local/bin/zeditor && grep -q "exec env -u DISPLAY /usr/bin/zeditor" /usr/local/bin/zeditor && python3 -c "import json,sys;assert json.load(open(sys.argv[1]))[\"terminal\"][\"env\"][\"DISPLAY\"]==\":0\"" ~/.config/zed/settings.json'
+  check "zed installed (zeditor), settings: Maple Mono NF, no telemetry, updates from pacman" on_vm '
+      zeditor --version &&
+      python3 -c "import json,sys;s=json.load(open(sys.argv[1]));assert s[\"buffer_font_family\"]==\"Maple Mono NF\" and s[\"auto_update\"] is False and s[\"telemetry\"]==dict(diagnostics=False,metrics=False)" ~/.config/zed/settings.json'
+  check "monitors: lists the outputs, --apply writes outputs.kdl (native mode, best refresh), niri valid" on_vm '
+      session;
+      cp ~/.config/niri/outputs.kdl /tmp/outputs.kdl;
+      monitors | grep -q "best" &&
+      monitors --apply >/dev/null &&
+      grep -qE "^output \"[^\"]+\" \{" ~/.config/niri/outputs.kdl &&
+      grep -qE "mode \"[0-9]+x[0-9]+@[0-9.]+\"" ~/.config/niri/outputs.kdl &&
+      niri validate;
+      r=$?;
+      cp /tmp/outputs.kdl ~/.config/niri/outputs.kdl;
+      niri msg action load-config-file;
+      exit $r'
+  check "zed does not wake Xwayland (zeditor wrapper drops DISPLAY; its terminal gets it back)" on_vm '
+      test "$(command -v zeditor)" = /usr/local/bin/zeditor &&
+      grep -q "exec env -u DISPLAY /usr/bin/zeditor" /usr/local/bin/zeditor &&
+      python3 -c "import json,sys;assert json.load(open(sys.argv[1]))[\"terminal\"][\"env\"][\"DISPLAY\"]==\":0\"" ~/.config/zed/settings.json'
   check "waybar config is valid JSON" on_vm 'python3 -c "import json;json.load(open(\"$HOME/.config/waybar/config.jsonc\"))"'
-  check "dark theme: gsettings prefer-dark + Adwaita-dark" on_vm 'gsettings get org.gnome.desktop.interface color-scheme | grep -q prefer-dark && gsettings get org.gnome.desktop.interface gtk-theme | grep -q Adwaita-dark'
+  check "dark theme: gsettings prefer-dark + Adwaita-dark" on_vm '
+      gsettings get org.gnome.desktop.interface color-scheme | grep -q prefer-dark &&
+      gsettings get org.gnome.desktop.interface gtk-theme | grep -q Adwaita-dark'
   check "dark theme: portal reports color-scheme=dark to apps" on_vm 'busctl --user call org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Settings ReadOne ss org.freedesktop.appearance color-scheme | grep -qx "v u 1"'
-  check "mako, polkit-gnome, wl-clipboard, libnotify installed" on_vm 'pacman -Q mako polkit-gnome wl-clipboard libnotify'
+  check "mako, wl-clipboard, libnotify installed, no polkit-gnome" on_vm 'pacman -Q mako wl-clipboard libnotify && ! pacman -Q polkit-gnome'
   # with an agent for niri's session, an interactive check waits for the password (timeout 124);
   # without one polkit answers at once "no agent is available" (rc 2)
-  check "polkit agent registered for the niri session" on_vm 'pgrep -f polkit-gnome-authentication-agent-1 && { timeout 4 pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$(pgrep -xo niri)" --allow-user-interaction; test $? -eq 124; }'
-  check "notification reaches mako (D-Bus activated)" on_vm 'notify-send -t 0 "vm-test" "hello" && sleep 2 && pgrep -x mako && makoctl list | grep -q vm-test && makoctl dismiss --all'
+  check "polkit agent (fuzzel) registered for the niri session" on_vm '
+      pgrep -f /usr/local/bin/polkit-agent &&
+      journalctl --user -b -t polkit-agent --no-pager | grep -q "registered for session"'
+  if [[ $VM_GPU == gl ]]; then
+    # the prompt is a fuzzel window: it needs niri to have a monitor. polkit cancels the request
+    # when pkcheck dies (timeout): the agent must close its prompt
+    check "polkit request waits for the password; cancelled by polkit, the prompt closes" on_vm '
+        { timeout 4 pkcheck --action-id org.freedesktop.systemd1.manage-units --process "$(pgrep -xo niri)" --allow-user-interaction; test $? -eq 124; } &&
+        sleep 1 &&
+        ! pgrep -x fuzzel'
+    check_polkit_prompt
+  else
+    log "SKIP  polkit password prompt (fuzzel window): VM_GPU=none, niri has no monitor"
+  fi
+  check "notification reaches mako (D-Bus activated)" on_vm '
+      notify-send -t 0 "vm-test" "hello" &&
+      sleep 2 &&
+      pgrep -x mako &&
+      makoctl list | grep -q vm-test &&
+      makoctl dismiss --all'
   check "Mod+N dismisses notifications" on_vm 'grep -q "Mod+N .*makoctl" ~/.config/niri/config.kdl'
   # wl-copy forks a server that keeps the clipboard: its output must not hold the ssh channel open
-  check "wl-copy / wl-paste work in the session" on_vm 'export WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); echo vmclip | wl-copy >/dev/null 2>&1 && test "$(timeout 5 wl-paste)" = vmclip'
-  check "Maple Mono NF: 16 styles installed from GitHub, with license" on_vm 'test "$(ls /usr/share/fonts/MapleMono/*.ttf | wc -l)" -eq 16 && test -f /usr/share/licenses/maple-mono/LICENSE.txt && fc-list : family | grep -qx "Maple Mono NF"'
+  check "wl-copy / wl-paste work in the session" on_vm 'session; echo vmclip | wl-copy >/dev/null 2>&1 && test "$(timeout 5 wl-paste)" = vmclip'
+  # clipboard history: two copies stored by niri's watcher; `clipboard` opens fuzzel, the older one is
+  # typed as the filter (virtual keyboard) + Enter, and it must be back in the clipboard
+  on_vm 'session; echo vmhistone | wl-copy >/dev/null 2>&1; sleep 1; echo vmhisttwo | wl-copy >/dev/null 2>&1; sleep 1' || true
+  check "clipboard history: niri's wl-paste watcher stores every copy (cliphist)" on_vm '
+      pgrep -af "wl-paste --watch cliphist store" >/dev/null &&
+      cliphist list | head -n 1 | grep -q vmhisttwo &&
+      cliphist list | grep -q vmhistone'
+  on_vm 'session; niri msg action spawn -- clipboard' || true
+  sleep 2; type_text vmhistone; sleep 2
+  check "clipboard: picking an entry in fuzzel copies it back" on_vm 'session; ! pgrep -x fuzzel >/dev/null && test "$(timeout 5 wl-paste)" = vmhistone'
+  check "clipboard --wipe clears the history" on_vm 'clipboard --wipe >/dev/null && test -z "$(cliphist list)"'
+  # lock screen: swaylock with the theme's config locks, and the user's password (typed on the
+  # virtual keyboard) unlocks it
+  on_vm 'session; niri msg action spawn -- swaylock -f' || true
+  sleep 3
+  check "swaylock locks with the theme's config (~/.config/swaylock/config -> mono)" on_vm '
+      pgrep -x swaylock >/dev/null &&
+      test "$(readlink -f ~/.config/swaylock/config)" = "$HOME/.config/themes/mono/swaylock"'
+  type_text "$TEST_PASS"; sleep 3
+  check "swaylock: the user's password unlocks" on_vm '! pgrep -x swaylock >/dev/null'
+  check "Maple Mono NF: 16 styles installed from GitHub, with license" on_vm '
+      test "$(ls /usr/share/fonts/MapleMono/*.ttf | wc -l)" -eq 16 &&
+      test -f /usr/share/licenses/maple-mono/LICENSE.txt &&
+      fc-list : family | grep -qx "Maple Mono NF"'
   check "Maple Mono NF is the default for every generic family" on_vm 'for f in monospace sans-serif serif system-ui; do test "$(fc-match -f "%{family[0]}" "$f")" = "Maple Mono NF" || exit 1; done'
   check "emoji: color font for emoji, text fonts keep digits and ©" on_vm 'for f in monospace sans-serif; do test "$(fc-match -f "%{family[0]}" "$f:charset=1f600")" = "Noto Color Emoji" && test "$(fc-match -f "%{family[0]}" "$f:charset=30 a9")" != "Noto Color Emoji" || exit 1; done'
-  check "Maple Mono NF in GTK, foot, waybar and mako" on_vm 'gsettings get org.gnome.desktop.interface font-name | grep -q "Maple Mono NF 11" && gsettings get org.gnome.desktop.interface monospace-font-name | grep -q "Maple Mono NF" && grep -qx "font=Maple Mono NF:size=11" ~/.config/foot/foot.ini && grep -q "\"Maple Mono NF\"" ~/.config/waybar/style.css && grep -qx "font=Maple Mono NF 11" ~/.config/mako/config'
+  check "Maple Mono NF in GTK, foot, waybar and mako" on_vm '
+      gsettings get org.gnome.desktop.interface font-name | grep -q "Maple Mono NF 11" &&
+      gsettings get org.gnome.desktop.interface monospace-font-name | grep -q "Maple Mono NF" &&
+      grep -qx "font=Maple Mono NF:size=11" ~/.config/foot/foot.ini &&
+      grep -q "\"Maple Mono NF\"" ~/.config/waybar/style.css &&
+      grep -qx "font=Maple Mono NF 11" ~/.config/mako/config'
   # the tty login (PAM) unlocked the login keyring: a secret goes in and comes back without a prompt
-  check "keyring unlocked at login: secret stored and read back, no prompt" on_vm 'printf vm-secret | timeout 10 secret-tool store --label=vm-test vmtest key && test "$(timeout 10 secret-tool lookup vmtest key)" = vm-secret && test -f ~/.local/share/keyrings/login.keyring && timeout 10 secret-tool clear vmtest key'
-  check "SSH agent (gcr) in the session holds a key" on_vm 'a=/run/user/$(id -u)/gcr/ssh; systemctl --user show-environment | grep -qx "SSH_AUTH_SOCK=$a" && k=$(mktemp -u) && ssh-keygen -q -t ed25519 -N "" -f "$k" && SSH_AUTH_SOCK=$a ssh-add -q "$k" && SSH_AUTH_SOCK=$a ssh-add -l | grep -q ED25519; r=$?; SSH_AUTH_SOCK=$a ssh-add -D -q 2>/dev/null; rm -f "$k" "$k.pub"; exit $r'
-  check "wallpaper: swaybg started by niri with the theme's image (mono)" on_vm 'test -s ~/.config/themes/mono/wallpaper.jpg && pgrep -ax swaybg | grep -q -- "-i $HOME/.config/themes/current/wallpaper.jpg"'
-  check "wallpaper <image> switches to it and keeps a copy; --clear goes back to the theme's" on_vm 'export WAYLAND_DISPLAY=$(systemctl --user show-environment | sed -n "s/^WAYLAND_DISPLAY=//p"); echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC | base64 -d > /tmp/w.png && wallpaper /tmp/w.png && sleep 1 && cmp -s /tmp/w.png ~/.config/wallpaper && pgrep -ax swaybg | grep -q -- "-i $HOME/.config/wallpaper" && wallpaper --clear && sleep 1 && test ! -e ~/.config/wallpaper && pgrep -ax swaybg | grep -q -- "-i $HOME/.config/themes/current/wallpaper.jpg"'
+  check "keyring unlocked at login: secret stored and read back, no prompt" on_vm '
+      printf vm-secret | timeout 10 secret-tool store --label=vm-test vmtest key &&
+      test "$(timeout 10 secret-tool lookup vmtest key)" = vm-secret &&
+      test -f ~/.local/share/keyrings/login.keyring &&
+      timeout 10 secret-tool clear vmtest key'
+  check "SSH agent (gcr) in the session holds a key" on_vm '
+      a=/run/user/$(id -u)/gcr/ssh;
+      systemctl --user show-environment | grep -qx "SSH_AUTH_SOCK=$a" &&
+      k=$(mktemp -u) &&
+      ssh-keygen -q -t ed25519 -N "" -f "$k" &&
+      SSH_AUTH_SOCK=$a ssh-add -q "$k" &&
+      SSH_AUTH_SOCK=$a ssh-add -l | grep -q ED25519;
+      r=$?;
+      SSH_AUTH_SOCK=$a ssh-add -D -q 2>/dev/null;
+      rm -f "$k" "$k.pub";
+      exit $r'
+  check "wallpaper: swaybg started by niri with the theme's image (mono)" on_vm '
+      test -s ~/.config/themes/mono/wallpaper.jpg &&
+      pgrep -ax swaybg | grep -q -- "-i $HOME/.config/themes/current/wallpaper.jpg"'
+  check "wallpaper <image> switches to it and keeps a copy; --clear goes back to the theme's" on_vm '
+      session;
+      echo iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC | base64 -d > /tmp/w.png &&
+      wallpaper /tmp/w.png &&
+      sleep 1 &&
+      cmp -s /tmp/w.png ~/.config/wallpaper &&
+      pgrep -ax swaybg | grep -q -- "-i $HOME/.config/wallpaper" &&
+      wallpaper --clear &&
+      sleep 1 &&
+      test ! -e ~/.config/wallpaper &&
+      pgrep -ax swaybg | grep -q -- "-i $HOME/.config/themes/current/wallpaper.jpg"'
   check "CJK text has a font (Noto Sans CJK)" on_vm 'fc-match -f "%{family[0]}" "sans-serif:charset=3042" | grep -q "Noto Sans CJK"'
+  check "cursor: macOS theme installed (apple_cursor, every cursor + license)" on_vm '
+      test -s /usr/share/icons/macOS/cursors/left_ptr &&
+      test -e /usr/share/icons/macOS/cursors/text &&
+      test -e /usr/share/icons/macOS/cursors/pointer &&
+      test -f /usr/share/icons/macOS/index.theme &&
+      test -f /usr/share/licenses/apple-cursor/LICENSE'
+  check "cursor: niri uses it and exports it to apps (XCURSOR_THEME=macOS, size 24)" on_vm '
+      e=$(tr "\0" "\n" < /proc/$(pgrep -x waybar)/environ) &&
+      grep -qx XCURSOR_THEME=macOS <<<"$e" &&
+      grep -qx XCURSOR_SIZE=24 <<<"$e"'
+  check "cursor: GTK (gsettings) and the X11 fallback point to macOS" on_vm '
+      gsettings get org.gnome.desktop.interface cursor-theme | grep -qx ".macOS." &&
+      test "$(gsettings get org.gnome.desktop.interface cursor-size)" = 24 &&
+      grep -qx Inherits=macOS ~/.local/share/icons/default/index.theme'
   check "dark theme: Adwaita-dark exists for GTK 3" on_vm 'test -f /usr/share/themes/Adwaita-dark/gtk-3.0/gtk.css'
   check "dark theme: Qt uses gtk3 platform theme" on_vm 'systemctl --user show-environment | grep -qx QT_QPA_PLATFORMTHEME=gtk3'
 }
 
 # Flathub + Discord (Flatpak), daily auto-update
 check_flatpak() {
-  check "flathub remote (system) + Discord flatpak, no pacman discord" on_vm 'flatpak remotes --system | grep -q "^flathub" && flatpak info --system com.discordapp.Discord && ! pacman -Q discord'
-  check "Discord launcher visible to the session (fuzzel), host update skipped" on_vm 'systemctl --user show-environment | grep -q "^XDG_DATA_DIRS=.*/var/lib/flatpak/exports/share" && test -f /var/lib/flatpak/exports/share/applications/com.discordapp.Discord.desktop && grep -q "\"SKIP_HOST_UPDATE\": true" ~/.var/app/com.discordapp.Discord/config/discord/settings.json'
+  check "flathub remote (system) + Discord flatpak, no pacman discord" on_vm '
+      flatpak remotes --system | grep -q "^flathub" &&
+      flatpak info --system com.discordapp.Discord &&
+      ! pacman -Q discord'
+  check "Discord launcher visible to the session (fuzzel), host update skipped" on_vm '
+      systemctl --user show-environment | grep -q "^XDG_DATA_DIRS=.*/var/lib/flatpak/exports/share" &&
+      test -f /var/lib/flatpak/exports/share/applications/com.discordapp.Discord.desktop &&
+      grep -q "\"SKIP_HOST_UPDATE\": true" ~/.var/app/com.discordapp.Discord/config/discord/settings.json'
   log "starting Discord (flatpak) in the niri session"
-  on_vm 'export $(systemctl --user show-environment | grep -E "^(WAYLAND_DISPLAY|DISPLAY|XDG_DATA_DIRS|DBUS_SESSION_BUS_ADDRESS)=" | xargs); setsid -f flatpak run com.discordapp.Discord >/tmp/discord.log 2>&1' || true
+  on_vm 'session; setsid -f flatpak run com.discordapp.Discord >/tmp/discord.log 2>&1' || true
   sleep 25
   check "Discord flatpak starts and stays up (sandboxed)" on_vm 'flatpak ps --columns=application | grep -qx com.discordapp.Discord'
-  check "Discord set up as a native Wayland client (flags + wayland socket)" on_vm 'grep -qx -- "--ozone-platform=wayland" ~/.var/app/com.discordapp.Discord/config/discord-flags.conf && flatpak override --system --show com.discordapp.Discord | grep -q "sockets=.*wayland"'
+  check "Discord set up as a native Wayland client (flags + wayland socket)" on_vm '
+      grep -qx -- "--ozone-platform=wayland" ~/.var/app/com.discordapp.Discord/config/discord-flags.conf &&
+      flatpak override --system --show com.discordapp.Discord | grep -q "sockets=.*wayland"'
   if [[ $VM_GPU == gl ]]; then
     # the process that owns Discord's window in niri is Discord itself, not xwayland-satellite
-    check "Discord window is a native Wayland client (not XWayland)" on_vm 'export NIRI_SOCKET=$(ls /run/user/$(id -u)/niri.*.sock); pid=; for i in $(seq 30); do pid=$(niri msg --json windows | python3 -c "import json,sys;print(next((w[\"pid\"] for w in json.load(sys.stdin) if w.get(\"app_id\")==\"com.discordapp.Discord\"), \"\"))"); [ -n "$pid" ] && break; sleep 2; done; [ -n "$pid" ] && ! grep -q xwayland "/proc/$pid/comm"'
+    check "Discord window is a native Wayland client (not XWayland)" on_vm '
+        session;
+        pid=;
+        for i in $(seq 30); do pid=$(niri msg --json windows | python3 -c "import json,sys;print(next((w[\"pid\"] for w in json.load(sys.stdin) if w.get(\"app_id\")==\"com.discordapp.Discord\"), \"\"))"); [ -n "$pid" ] && break; sleep 2; done;
+        [ -n "$pid" ] &&
+        ! grep -q xwayland "/proc/$pid/comm"'
     check "screenshot with Discord -> shots/validate-discord.png" niri_shot validate-discord
   else
     log "SKIP  Discord native Wayland window: VM_GPU=none (Chromium on Wayland waits for an output)"
   fi
   on_vm 'flatpak kill com.discordapp.Discord' || true
-  check "flatpak-update.timer enabled, service runs clean" on_vm 'systemctl is-enabled -q flatpak-update.timer && S timeout 600 systemctl start flatpak-update.service && test "$(systemctl show -P Result flatpak-update.service)" = success'
+  check "flatpak-update.timer enabled, service runs clean" on_vm '
+      systemctl is-enabled -q flatpak-update.timer &&
+      S timeout 600 systemctl start flatpak-update.service &&
+      test "$(systemctl show -P Result flatpak-update.service)" = success'
 }
 
 # updates notifier
 check_updates_notifier() {
   check "arch-audit works" on_vm 'arch-audit >/dev/null; test $? -le 1'
-  check "sys-updates prints valid waybar JSON" on_vm 'out=$(timeout 120 sys-updates) && printf "%s" "$out" | python3 -c "import json,sys;d=json.load(sys.stdin);assert \"text\" in d"'
-  check "waybar has the updates module (click -> sys-upgrade)" on_vm 'grep -q "\"custom/updates\"" ~/.config/waybar/config.jsonc && grep -q "sys-upgrade" ~/.config/waybar/config.jsonc && command -v sys-upgrade'
+  check "sys-updates prints valid waybar JSON" on_vm '
+      out=$(timeout 120 sys-updates) &&
+      printf "%s" "$out" | python3 -c "import json,sys;d=json.load(sys.stdin);assert \"text\" in d"'
+  check "waybar has the updates module (click -> sys-upgrade)" on_vm '
+      grep -q "\"custom/updates\"" ~/.config/waybar/config.jsonc &&
+      grep -q "sys-upgrade" ~/.config/waybar/config.jsonc &&
+      command -v sys-upgrade'
 }
 
 # paru + Ladybird
 check_aur() {
   check "paru installed" on_vm 'paru --version'
-  check "ladybird installed + default browser" on_vm 'pacman -Q ladybird-bin qt6-wayland ffmpeg && grep -q "x-scheme-handler/https=.*\.desktop" ~/.config/mimeapps.list && test -e "/usr/share/applications/$(sed -n "s/^x-scheme-handler\/https=//p" ~/.config/mimeapps.list)"'
+  check "ladybird installed + default browser" on_vm '
+      pacman -Q ladybird-bin qt6-wayland ffmpeg &&
+      grep -q "x-scheme-handler/https=.*\.desktop" ~/.config/mimeapps.list &&
+      test -e "/usr/share/applications/$(sed -n "s/^x-scheme-handler\/https=//p" ~/.config/mimeapps.list)"'
   check "temporary AUR sudo rule removed" on_vm 'S test ! -e /etc/sudoers.d/99-install-aur'
 }
 
 # reflector, oomd policy, zram, units
 check_maintenance() {
   check "reflector.timer enabled" on_vm 'systemctl is-enabled -q reflector.timer && systemctl is-active -q reflector.timer'
-  check "reflector.service refreshes the mirrorlist" on_vm 'S timeout 180 systemctl start reflector.service && grep -q "generated by Reflector" /etc/pacman.d/mirrorlist && grep -q "^Server = https" /etc/pacman.d/mirrorlist'
-  check "systemd-oomd active, swap + pressure rules on user sessions only" on_vm 'systemctl is-active -q systemd-oomd && u="user@$(id -u).service" && oomctl | grep -A3 "Swap Monitored CGroups" | grep -q "$u" && ! oomctl | grep -A3 "Swap Monitored CGroups" | grep -qx "[[:space:]]*Path: /" && oomctl | grep -A6 "Memory Pressure Monitored CGroups" | grep -q "$u"'
+  check "reflector.service refreshes the mirrorlist" on_vm '
+      S timeout 180 systemctl start reflector.service &&
+      grep -q "generated by Reflector" /etc/pacman.d/mirrorlist &&
+      grep -q "^Server = https" /etc/pacman.d/mirrorlist'
+  check "systemd-oomd active, swap + pressure rules on user sessions only" on_vm '
+      systemctl is-active -q systemd-oomd &&
+      u="user@$(id -u).service" &&
+      oomctl | grep -A3 "Swap Monitored CGroups" | grep -q "$u" &&
+      ! oomctl | grep -A3 "Swap Monitored CGroups" | grep -qx "[[:space:]]*Path: /" &&
+      oomctl | grep -A6 "Memory Pressure Monitored CGroups" | grep -q "$u"'
   check "zram active" on_vm 'swapon --show | grep -q zram0'
   check "no failed units" on_vm 'test -z "$(systemctl --failed --no-legend)"'
 }
@@ -436,37 +693,89 @@ check_install_tuning() {
   check "lean firmware (no linux-firmware meta)" on_vm '! pacman -Q linux-firmware && pacman -Q linux-firmware-amdgpu'
   check "nowatchdog on cmdline" on_vm 'grep -q nowatchdog /proc/cmdline'
   check "sp5100_tco blacklisted" on_vm 'test -f /etc/modprobe.d/blacklist-watchdog.conf'
-  check "GRUB on the ESP (+ removable path), reinstalled on grub upgrades" on_vm 'S test -f /efi/EFI/GRUB/grubx64.efi && S test -f /efi/EFI/BOOT/BOOTX64.EFI && S test -f /efi/grub/grub.cfg && test -f /etc/pacman.d/hooks/95-grub-update.hook && efibootmgr | grep -q GRUB'
+  check "GRUB on the ESP (+ removable path), reinstalled on grub upgrades" on_vm '
+      S test -f /efi/EFI/GRUB/grubx64.efi &&
+      S test -f /efi/EFI/BOOT/BOOTX64.EFI &&
+      S test -f /efi/grub/grub.cfg &&
+      test -f /etc/pacman.d/hooks/95-grub-update.hook &&
+      efibootmgr | grep -q GRUB'
   check "pipewire-alsa installed" on_vm 'pacman -Q pipewire-alsa'
   check "paccache.timer enabled" on_vm 'systemctl is-enabled -q paccache.timer'
-  check "TRIM by btrfs (discard=async in fstab), no fstrim.timer" on_vm 'findmnt -no OPTIONS / | grep -q discard=async && grep -q "discard=async" /etc/fstab && ! systemctl is-enabled -q fstrim.timer'
-  check "session.slice (niri, PipeWire) weighted ahead of apps: CPU and IO 500" on_vm 'test "$(systemctl --user show session.slice -p CPUWeight --value)" = 500 && test "$(systemctl --user show session.slice -p IOWeight --value)" = 500 && grep -q app.slice /proc/$(pgrep -x waybar)/cgroup'
+  check "TRIM by btrfs (discard=async in fstab), no fstrim.timer" on_vm '
+      findmnt -no OPTIONS / | grep -q discard=async &&
+      grep -q "discard=async" /etc/fstab &&
+      ! systemctl is-enabled -q fstrim.timer'
+  check "session.slice (niri, PipeWire) weighted ahead of apps: CPU and IO 500" on_vm '
+      test "$(systemctl --user show session.slice -p CPUWeight --value)" = 500 &&
+      test "$(systemctl --user show session.slice -p IOWeight --value)" = 500 &&
+      grep -q app.slice /proc/$(pgrep -x waybar)/cgroup'
   check "makepkg builds with every core (MAKEFLAGS -j\$(nproc))" on_vm 'test "$(bash -c "source /etc/makepkg.conf; for f in /etc/makepkg.conf.d/*.conf; do source \$f; done; echo \$MAKEFLAGS")" = "-j$(nproc)"'
-  check "makepkg: no debug packages (!debug), no *-debug installed" on_vm 'test -z "$(pacman -Qq | grep -- "-debug$")" && bash -c "source /etc/makepkg.conf; for f in /etc/makepkg.conf.d/*.conf; do source \$f; done; [[ \" \${OPTIONS[*]} \" == *\" !debug \"* ]]"'
+  check "makepkg: no debug packages (!debug), no *-debug installed" on_vm '
+      test -z "$(pacman -Qq | grep -- "-debug$")" &&
+      bash -c "source /etc/makepkg.conf; for f in /etc/makepkg.conf.d/*.conf; do source \$f; done; [[ \" \${OPTIONS[*]} \" == *\" !debug \"* ]]"'
   check "JACK through PipeWire (pipewire-jack, no jack2)" on_vm 'pacman -Q pipewire-jack && ! pacman -Q jack2'
   check "initramfs hooks: no keymap, no fsck" on_vm 'h=$(grep -h ^HOOKS /etc/mkinitcpio.conf.d/hooks.conf) && [[ $h != *keymap* && $h != *fsck* ]]'
   check "pacman cache empty after install" on_vm 'test -z "$(ls -A /var/cache/pacman/pkg)"'
   check "sudoers valid" on_vm 'S visudo -c'
   check "sshd: no passwords, no root" on_vm 'S /usr/bin/sshd -T | grep -qix "passwordauthentication no" && S /usr/bin/sshd -T | grep -qix "permitrootlogin no"'
   # the dotfiles copy in the home re-applies cleanly and changes nothing (idempotent)
-  check "~/.dotfiles/setup.sh re-applies cleanly, installed files match the repo" on_vm 'test -O ~/.dotfiles/setup.sh && S ~/.dotfiles/setup.sh >/tmp/setup.log 2>&1 && cd ~/.dotfiles/system && for f in $(find . -type f); do S cmp -s "$f" "/${f#./}" || exit 1; done && cd ~/.dotfiles/home && for f in $(find . -type f); do cmp -s "$f" "$HOME/${f#./}" || exit 1; done && test "$(S stat -c %a /etc/sudoers.d/10-wheel)" = 440 && test -O ~/.config/niri/config.kdl && S nft list chain inet filter input | grep -q "dport 22 accept"'
+  check "~/.dotfiles/setup.sh re-applies cleanly, installed files match the repo" on_vm '
+      test -O ~/.dotfiles/setup.sh &&
+      S ~/.dotfiles/setup.sh >/tmp/setup.log 2>&1 &&
+      cd ~/.dotfiles/system &&
+      for f in $(find . -type f); do S cmp -s "$f" "/${f#./}" || exit 1; done &&
+      cd ~/.dotfiles/home &&
+      for f in $(find . -type f); do cmp -s "$f" "$HOME/${f#./}" || exit 1; done &&
+      test "$(S stat -c %a /etc/sudoers.d/10-wheel)" = 440 &&
+      test -O ~/.config/niri/config.kdl &&
+      S nft list chain inet filter input | grep -q "dport 22 accept"'
   check "install log is 600 and complete" on_vm 'S bash -c "test \$(stat -c %a /var/log/arch-install.log) = 600 && tail -n 3 /var/log/arch-install.log | grep -q \"Installation complete\""'
 }
 
 # btrfs layout, snapper, scrub
 check_btrfs() {
-  check "root is btrfs subvol @ with zstd, rootflags on cmdline" on_vm 'test "$(findmnt -no FSTYPE /)" = btrfs && findmnt -no OPTIONS / | grep -q "compress=zstd:1" && findmnt -no OPTIONS / | grep -q "subvol=/@\(,\|$\)" && grep -q "rootflags=subvol=@" /proc/cmdline'
+  check "root is btrfs subvol @ with zstd, rootflags on cmdline" on_vm '
+      test "$(findmnt -no FSTYPE /)" = btrfs &&
+      findmnt -no OPTIONS / | grep -q "compress=zstd:1" &&
+      findmnt -no OPTIONS / | grep -q "subvol=/@\(,\|$\)" &&
+      grep -q "rootflags=subvol=@" /proc/cmdline'
   check "fstab mounts subvolumes by name (no subvolid)" on_vm '! grep -q subvolid= /etc/fstab && grep -q "subvol=/@home" /etc/fstab'
   check "subvolumes mounted (@home @log @pkg @flatpak @snapshots)" on_vm 'for m in /home:@home /var/log:@log /var/cache/pacman/pkg:@pkg /var/lib/flatpak:@flatpak /.snapshots:@snapshots; do findmnt -no OPTIONS "${m%%:*}" | grep -q "subvol=/${m#*:}\(,\|$\)" || exit 1; done'
-  check "/boot is inside @ (kernel in snapshots), ESP on /efi" on_vm 'findmnt -no SOURCE -T /boot | grep -q "\[/@\]$" && test "$(findmnt -no FSTYPE /efi)" = vfat'
+  check "/boot is inside @ (kernel in snapshots), ESP on /efi" on_vm '
+      findmnt -no SOURCE -T /boot | grep -q "\[/@\]$" &&
+      test "$(findmnt -no FSTYPE /efi)" = vfat'
   check "~/.cache is its own subvolume (out of home snapshots)" on_vm 'S btrfs subvolume show "$HOME/.cache" >/dev/null && test -O "$HOME/.cache"'
-  check "boot menu: recovery entry + snapshots (grub-btrfs), grub-btrfsd running" on_vm 'S grep -q "arch-recovery" /efi/grub/grub.cfg && S grep -q "fresh install" /efi/grub/grub-btrfs.cfg && systemctl is-active -q grub-btrfsd'
+  check "boot menu: recovery entry + snapshots (grub-btrfs), grub-btrfsd running" on_vm '
+      S grep -q "arch-recovery" /efi/grub/grub.cfg &&
+      S grep -q "fresh install" /efi/grub/grub-btrfs.cfg &&
+      systemctl is-active -q grub-btrfsd'
   check "btrfs available at boot (built into the kernel or in the initramfs)" on_vm 'test "$(modinfo -n btrfs)" = "(builtin)" || S lsinitcpio /boot/initramfs-linux.img | grep -q "btrfs.ko"'
   check "grub-btrfs-overlayfs hook in the initramfs" on_vm 'S lsinitcpio /boot/initramfs-linux.img | grep -q "grub-btrfs-overlayfs"'
-  check "snapper configs root + home, fresh-install baselines" on_vm 'S snapper list-configs | grep -q "^root " && S snapper list-configs | grep -q "^home " && S snapper -c root list | grep -q "fresh install" && snapper -c home list | grep -q "fresh install"'
-  check "snap-pac: pacman transaction makes a pre/post pair" on_vm 'S pacman -S --noconfirm tree >/dev/null && S pacman -Rns --noconfirm tree >/dev/null && test "$(S snapper -c root list | grep -c "tree")" -ge 2'
-  check "home has only Documents and Downloads (other XDG dirs disabled, repo in ~/.dotfiles)" on_vm 'for d in Desktop Pictures Videos Templates Public Projects Music dotfiles; do test ! -e ~/$d || exit 1; done && test -d ~/Documents && test -d ~/Downloads && test "$(xdg-user-dir MUSIC)" = "$HOME/" && test "$(xdg-user-dir PICTURES)" = "$HOME/" && test -x ~/.dotfiles/setup.sh'
-  check "user restores a deleted home file from a snapshot (no sudo)" on_vm 'echo keep-me > ~/snaptest; n=$(snapper -c home create --print-number -d vm-test) && rm ~/snaptest && snapper -c home undochange "$n..0" "$HOME/snaptest" && grep -qx keep-me ~/snaptest; r=$?; rm -f ~/snaptest; exit $r'
+  check "snapper configs root + home, fresh-install baselines" on_vm '
+      S snapper list-configs | grep -q "^root " &&
+      S snapper list-configs | grep -q "^home " &&
+      S snapper -c root list | grep -q "fresh install" &&
+      snapper -c home list | grep -q "fresh install"'
+  check "snap-pac: pacman transaction makes a pre/post pair" on_vm '
+      S pacman -S --noconfirm tree >/dev/null &&
+      S pacman -Rns --noconfirm tree >/dev/null &&
+      test "$(S snapper -c root list | grep -c "tree")" -ge 2'
+  check "home has only Documents and Downloads (other XDG dirs disabled, repo in ~/.dotfiles)" on_vm '
+      for d in Desktop Pictures Videos Templates Public Projects Music dotfiles; do test ! -e ~/$d || exit 1; done &&
+      test -d ~/Documents &&
+      test -d ~/Downloads &&
+      test "$(xdg-user-dir MUSIC)" = "$HOME/" &&
+      test "$(xdg-user-dir PICTURES)" = "$HOME/" &&
+      test -x ~/.dotfiles/setup.sh'
+  check "user restores a deleted home file from a snapshot (no sudo)" on_vm '
+      echo keep-me > ~/snaptest;
+      n=$(snapper -c home create --print-number -d vm-test) &&
+      rm ~/snaptest &&
+      snapper -c home undochange "$n..0" "$HOME/snaptest" &&
+      grep -qx keep-me ~/snaptest;
+      r=$?;
+      rm -f ~/snaptest;
+      exit $r'
   check "snapper + scrub timers enabled" on_vm 'systemctl is-enabled -q snapper-timeline.timer snapper-cleanup.timer btrfs-scrub@-.timer'
   check "scrub finds no errors" on_vm 'S btrfs scrub start -B / | grep -qi "no errors found"'
 }
@@ -476,20 +785,36 @@ check_security() {
   check "swayidle running in session" on_vm 'pgrep -x swayidle'
   check "swaylock PAM file present" on_vm 'test -f /etc/pam.d/swaylock'
   check "Super+Alt+L bind -> swaylock" on_vm 'grep -q "Super+Alt+L.*spawn \"swaylock\" \"-f\"" ~/.config/niri/config.kdl'
-  check "nftables loaded with policy drop" on_vm 'systemctl is-enabled -q nftables && test "$(systemctl show -P Result nftables)" = success && S nft list chain inet filter input | grep -q "policy drop"'
+  check "nftables loaded with policy drop" on_vm '
+      systemctl is-enabled -q nftables &&
+      test "$(systemctl show -P Result nftables)" = success &&
+      S nft list chain inet filter input | grep -q "policy drop"'
   check "outbound network ok with firewall (https + pacman)" on_vm 'curl -fsS --max-time 15 -o /dev/null https://archlinux.org && S pacman -Sy >/dev/null'
   on_vm 'nohup python3 -m http.server 8080 >/dev/null 2>&1 & sleep 1; curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8080' >/dev/null 2>&1 || true
   check "port 8080 open locally (control)" on_vm 'curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8080'
   check "port 8080 blocked from outside" bash -c '! curl -fsS --max-time 5 -o /dev/null http://127.0.0.1:2280'
   on_vm 'pkill -f "http.server 8080"' || true
-  check "sysctl kptr_restrict=2 and kexec off" on_vm 'test "$(sysctl -n kernel.kptr_restrict)" = 2 && test "$(sysctl -n kernel.kexec_load_disabled)" = 1 && test "$(sysctl -n net.ipv4.conf.all.accept_redirects)" = 0'
+  check "sysctl kptr_restrict=2 and kexec off" on_vm '
+      test "$(sysctl -n kernel.kptr_restrict)" = 2 &&
+      test "$(sysctl -n kernel.kexec_load_disabled)" = 1 &&
+      test "$(sysctl -n net.ipv4.conf.all.accept_redirects)" = 0'
   check "ksu without setuid" on_vm 'test ! -u /usr/bin/ksu'
   check "localsearch masked" on_vm 'test "$(systemctl --user is-enabled localsearch-3.service)" = masked'
   check "localsearch not running" on_vm '! pgrep -x localsearch-3'
   check "gtk portal present (gnome dependency)" on_vm 'pacman -Q xdg-desktop-portal-gtk'
-  check "crash is logged but its core is not stored" on_vm 'ulimit -c unlimited; bash -c "kill -SEGV \$\$"; sleep 4; coredumpctl -q --no-pager info --since=-1min | grep -q "Storage: none" && test -z "$(S ls -A /var/lib/systemd/coredump)"'
-  check "resolv.conf -> resolved stub, router DNS unused" on_vm 'readlink /etc/resolv.conf | grep -q stub-resolv.conf && ! resolvectl dns | grep -q "10\.0\.2\.3"'
-  check "DNS over TLS active and resolving" on_vm 'resolvectl status | grep -q "+DNSOverTLS" && resolvectl query --cache=no example.org >/dev/null && ss -tnH state established "( dport = :853 )" | grep -q .'
+  check "crash is logged but its core is not stored" on_vm '
+      ulimit -c unlimited;
+      bash -c "kill -SEGV \$\$";
+      sleep 4;
+      coredumpctl -q --no-pager info --since=-1min | grep -q "Storage: none" &&
+      test -z "$(S ls -A /var/lib/systemd/coredump)"'
+  check "resolv.conf -> resolved stub, router DNS unused" on_vm '
+      readlink /etc/resolv.conf | grep -q stub-resolv.conf &&
+      ! resolvectl dns | grep -q "10\.0\.2\.3"'
+  check "DNS over TLS active and resolving" on_vm '
+      resolvectl status | grep -q "+DNSOverTLS" &&
+      resolvectl query --cache=no example.org >/dev/null &&
+      ss -tnH state established "( dport = :853 )" | grep -q .'
 }
 
 # no errors beyond the known VM ones
@@ -518,7 +843,10 @@ while True:
     a.append(os.urandom(8 << 20) + bytes(24 << 20))
     time.sleep(0.3)
 "' || true
-  check "oomd kills a memory hog" on_vm 'for i in $(seq 1 90); do systemctl --user is-active -q hog || break; sleep 2; done; ! systemctl --user is-active -q hog && journalctl -b -u systemd-oomd --no-pager | grep -q "hog.service"'
+  check "oomd kills a memory hog" on_vm '
+      for i in $(seq 1 90); do systemctl --user is-active -q hog || break; sleep 2; done;
+      ! systemctl --user is-active -q hog &&
+      journalctl -b -u systemd-oomd --no-pager | grep -q "hog.service"'
   check "niri survives the hog" on_vm 'pgrep -x niri && systemctl --user is-active -q niri.service'
 }
 
@@ -556,7 +884,12 @@ check_reboots() {
   log "booting a snapshot entry generated by grub-btrfs"
   if add_snapshot_test_entry; then reboot_to test-snap; else log "FAIL  could not add the snapshot test entry"; FAIL=1; fi
   # only systemd-remount-fs may fail there: it cannot apply fstab's btrfs options to an overlay
-  check "snapshot boots (read-only + overlay), system up" on_vm 'test "$(findmnt -no FSTYPE /)" = overlay && grep -q "subvol=\"\?@snapshots/" /proc/cmdline && st=$(systemctl is-system-running --wait); { [ "$st" = running ] || [ "$st" = degraded ]; } && test -z "$(systemctl --failed --no-legend --plain | awk "{print \$1}" | grep -vx systemd-remount-fs.service)"'
+  check "snapshot boots (read-only + overlay), system up" on_vm '
+      test "$(findmnt -no FSTYPE /)" = overlay &&
+      grep -q "subvol=\"\?@snapshots/" /proc/cmdline &&
+      st=$(systemctl is-system-running --wait);
+      { [ "$st" = running ] || [ "$st" = degraded ]; } &&
+      test -z "$(systemctl --failed --no-legend --plain | awk "{print \$1}" | grep -vx systemd-remount-fs.service)"'
   plain_reboot
 
   log "rollback-root: a snapshot becomes / from the next boot"
@@ -564,7 +897,10 @@ check_reboots() {
   n=$(on_vm 'S snapper -c root create --print-number -d rollback-test' | tr -dc 0-9)
   on_vm "S touch /etc/after-snapshot && S rollback-root $n" >/dev/null || FAIL=1
   plain_reboot
-  check "rollback-root: / is snapshot $n (later file gone), old / kept as @broken-*" on_vm 'test ! -e /etc/after-snapshot && S btrfs subvolume list / | grep -q "@broken-" && systemctl is-system-running --wait | grep -qx running'
+  check "rollback-root: / is snapshot $n (later file gone), old / kept as @broken-*" on_vm '
+      test ! -e /etc/after-snapshot &&
+      S btrfs subvolume list / | grep -q "@broken-" &&
+      systemctl is-system-running --wait | grep -qx running'
 
   log "rebooting into emergency.target (locked root must still give a shell)"
   on_vm 'S sh -c "sed -e \"s/arch-recovery/test-emerg/\" -e \"s/recovery: nomodeset/test emergency/\" -e \"s/ nomodeset/ systemd.unit=emergency.target/\" /etc/grub.d/15_recovery_nomodeset > /etc/grub.d/16_test_emergency && chmod 755 /etc/grub.d/16_test_emergency && grub-mkconfig -o /efi/grub/grub.cfg >/dev/null 2>&1 && grub-reboot --boot-directory=/efi test-emerg && systemctl reboot"' || true

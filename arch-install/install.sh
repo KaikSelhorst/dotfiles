@@ -86,9 +86,10 @@ PACKAGES=(
   reflector
   # Ladybird (AUR, Qt 6): native Wayland for Qt + media codecs for video/audio
   qt6-wayland ffmpeg
-  # desktop plumbing: notifications (D-Bus activated), password prompts for apps that need
-  # admin rights (polkit agent), clipboard from the terminal (wl-copy / wl-paste)
-  mako polkit-gnome wl-clipboard
+  # desktop plumbing: notifications (D-Bus activated), clipboard from the terminal (wl-copy /
+  # wl-paste) and its history (cliphist: `clipboard`, Mod+Alt+V); python-gobject for the polkit
+  # agent (/usr/local/bin/polkit-agent: admin password prompts in fuzzel, from the dotfiles)
+  mako wl-clipboard cliphist python-gobject
   # keyring (Secret Service: apps keep logins/tokens encrypted, unlocked by the login password)
   # + SSH agent (gcr-ssh-agent); wallpaper (niri draws no background)
   gnome-keyring swaybg
@@ -113,6 +114,11 @@ LADYBIRD_KEY=4F3D5DFE64EBD9BB35D58FBDCF9EF7324C4B27AE
 FONT="Maple Mono NF"
 MAPLE_VERSION=7.9
 MAPLE_SHA256=59098b87c895d871635d37680e88000ae2b2b25b55428195b228ec589e35fb89
+# Mouse cursor: apple_cursor (ful1e5, GPL-3.0), an open recreation of the macOS cursor, from its
+# GitHub release, pinned. Theme "macOS" (black arrow, white outline). To update: version + sha256.
+CURSOR_THEME=macOS
+APPLE_CURSOR_VERSION=2.0.1
+APPLE_CURSOR_SHA256=9c6e5e13b068ce51a9e90a9abd6ce232ec7d25d4ceb05aa8ac76efbb99c76762
 LOG=/root/install.log
 DOTFILES="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -413,6 +419,29 @@ install_font() {
   rm -rf "$tmp"
 }
 
+# Cursor theme into /usr/share/icons/macOS (niri, GTK and the X11 fallback select it: see the
+# dotfiles' niri config, dconf and ~/.local/share/icons/default). Adwaita stays if it fails.
+install_cursor() {
+  log "Cursor: $CURSOR_THEME (apple_cursor $APPLE_CURSOR_VERSION, GitHub release)"
+  local tmp
+  local url="https://github.com/ful1e5/apple_cursor/releases/download/v$APPLE_CURSOR_VERSION/macOS.tar.xz"
+  tmp=$(mktemp -d)
+  if curl -fsSL --retry 3 -o "$tmp/macOS.tar.xz" "$url" \
+      && echo "$APPLE_CURSOR_SHA256  $tmp/macOS.tar.xz" | sha256sum -c --quiet; then
+    mkdir "$tmp/x"
+    bsdtar -xf "$tmp/macOS.tar.xz" -C "$tmp/x"
+    rm -rf "/mnt/usr/share/icons/$CURSOR_THEME"
+    mkdir -p /mnt/usr/share/icons
+    cp -a "$tmp/x/$CURSOR_THEME" "/mnt/usr/share/icons/$CURSOR_THEME"
+    chown -R root:root "/mnt/usr/share/icons/$CURSOR_THEME"
+    install -Dm644 -t /mnt/usr/share/licenses/apple-cursor "$tmp/x/LICENSE"
+  else
+    echo "WARNING: cursor download or checksum failed; Adwaita is used instead. Fix: download $url,"
+    echo "         check it against APPLE_CURSOR_SHA256 and copy its macOS folder to /usr/share/icons"
+  fi
+  rm -rf "$tmp"
+}
+
 configure_system() {
   log "Configuring the system"
   patch_file /mnt/etc/pacman.conf -e 's/^#\?ParallelDownloads.*/ParallelDownloads = 10/' -e 's/^#Color/Color/'
@@ -656,6 +685,7 @@ main() {
   preconfigure_initramfs
   install_packages
   install_font
+  install_cursor
 
   configure_system
   configure_security
