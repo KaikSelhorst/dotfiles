@@ -1,6 +1,7 @@
 #!/bin/sh
 # audio-mixer: opens wiremix in a small floating terminal in the middle of the screen; run again
-# (another click) to close it. Placement: niri window-rule for app-id "audio-mixer".
+# (the panel's mixer button again) to close it. Placement: niri window-rule for app-id
+# "audio-mixer".
 set -eu
 pkill -f -- '--app-id=audio-mixer' && exit 0
 exec foot --app-id=audio-mixer --title=Audio -e wiremix

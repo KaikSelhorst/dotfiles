@@ -35,7 +35,7 @@ Log: `/root/install.log` on the live system and `/var/log/arch-install.log` on t
 
 After rebooting: log in on tty1 → niri starts by itself (`~/.config/fish/config.fish` → `niri-session`).
 
-Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
+Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel, `Mod+Space` status panel,
 `Mod+Shift+/` shortcut list, `Mod+Shift+E` quit.
 
 ## What gets installed
@@ -50,10 +50,10 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Firmware | only `linux-firmware-amd`, `-amdgpu`, `-realtek` (37 MiB instead of ~420 MiB) |
 | Initramfs | built once, default image only (no fallback) |
 | Session | niri, xwayland-satellite, gnome portal (+ gtk as a dependency), polkit. Admin password prompts (an app asking for root) open in fuzzel, in the theme's colors (`/usr/local/bin/polkit-agent`): Escape cancels, a wrong password asks again (3 tries) |
-| Bar | `waybar`, minimal and floating (three blocks in the windows' grey, same margins as the windows): workspaces as dots, time (click: date, hover: calendar), volume (click opens the audio mixer, `wiremix` in a floating window in the middle of the screen: output device, per-app volume, mic; click again or `q` closes; right click mutes, scroll changes), tray. Shown only when they matter: `upd N` / `sec N` (updates) and `ptt off` (push-to-talk paused; click or `Mod+Shift+M` resumes). Config in `~/.config/waybar/` |
+| Panel | No bar. `Mod+Space` (or `panel`) opens and closes a status panel in the bottom-right corner of the focused monitor ([eww](https://github.com/elkowar/eww), AUR, built from source at install): time, date and calendar; volume (slider, icon mutes, the gear opens the audio mixer, `wiremix` in a floating window in the middle of the screen: output device, per-app volume, mic; `q` or the gear again closes); the focused monitor's workspaces as dots (click to go); tray (Discord...). Shown only when they matter: `upd N` / `sec N` (click upgrades) and *push-to-talk paused* (click resumes). It refreshes once a second only while open. eww starts hidden with the session and keeps the tray alive, so apps started later still get their icon. Config in `~/.config/eww/` |
 | Home | only `Documents` and `Downloads`: the other XDG dirs (Desktop, Pictures, Music, Videos, Templates, Public, Projects) are disabled in `~/.config/user-dirs.dirs`; screenshots in `~/Documents/Screenshots`; the repo copy in `~/.dotfiles` |
 | Monitors | `monitors` lists the outputs (current and best mode); `monitors --apply` writes `~/.config/niri/outputs.kdl` with each one at its native resolution and highest refresh rate (niri alone takes the "preferred" mode, often 60 Hz on 144 Hz monitors), `--vrr` adds variable refresh rate. Machine-specific file, included by niri's config, never overwritten by `setup.sh`. Run it once on the real PC and after swapping monitors |
-| Theme | `theme` lists the themes, `theme <name>` switches: waybar, mako, niri's focus ring, fuzzel, wallpaper, GTK accent and Zed at once, the lock screen at the next lock; foot and fish in new windows. A theme is a folder in `home/.config/themes/` with one file per app (see `themes/mono/README`); each app's config includes `~/.config/themes/current/…`, a link to the active one, so the configs stay complete files. Default **mono**: greys from `#121212` to `#f5f5f5`, no accent color, GTK accent `slate`, alerts by inversion, its own wallpaper and Zed theme. The terminal keeps its 16 ANSI colors. The launcher hides apps pulled in as dependencies (`~/.local/share/applications`). Dark by default: GTK 3 `Adwaita-dark`, `color-scheme=prefer-dark` for GTK 4 and portal-aware apps (browsers, Electron), Qt via the gtk3 platform theme. Cursor: **macOS** style ([apple_cursor](https://github.com/ful1e5/apple_cursor), GPL-3.0, pinned release + sha256 in `install.sh`), size 24, set in niri's `cursor {}` (exported to apps), dconf and `~/.local/share/icons/default`. Back to light: `gsettings set org.gnome.desktop.interface color-scheme default` |
+| Theme | `theme` lists the themes, `theme <name>` switches: the panel, mako, niri's focus ring, fuzzel, wallpaper, GTK accent and Zed at once, the lock screen at the next lock; foot and fish in new windows. A theme is a folder in `home/.config/themes/` with one file per app (see `themes/mono/README`); each app's config includes `~/.config/themes/current/…`, a link to the active one, so the configs stay complete files. Default **mono**: greys from `#121212` to `#f5f5f5`, no accent color, GTK accent `slate`, alerts by inversion, its own wallpaper and Zed theme. The terminal keeps its 16 ANSI colors. The launcher hides apps pulled in as dependencies (`~/.local/share/applications`). Dark by default: GTK 3 `Adwaita-dark`, `color-scheme=prefer-dark` for GTK 4 and portal-aware apps (browsers, Electron), Qt via the gtk3 platform theme. Cursor: **macOS** style ([apple_cursor](https://github.com/ful1e5/apple_cursor), GPL-3.0, pinned release + sha256 in `install.sh`), size 24, set in niri's `cursor {}` (exported to apps), dconf and `~/.local/share/icons/default`. Back to light: `gsettings set org.gnome.desktop.interface color-scheme default` |
 | Browser | **Ladybird** (`ladybird-bin` from the AUR: the official signed build, alpha), default browser; `qt6-wayland`, `ffmpeg` for video |
 | Keyring | `gnome-keyring` as the Secret Service: apps (Discord, browsers, `git credential libsecret`) keep logins encrypted; the tty login unlocks it with your password (PAM), `passwd` keeps both in step. SSH agent from gcr (`SSH_AUTH_SOCK`): `ssh-add` once per session |
 | Wallpaper | `swaybg`, started by niri: `wallpaper <image>` sets it (a copy goes to `~/.config/wallpaper`), otherwise the current theme's `wallpaper.*` (mono: `home/.config/themes/mono/wallpaper.jpg`), `wallpaper --clear` goes back to it; also behind the overview |
@@ -61,7 +61,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Clipboard | history of text and images (`cliphist`, filled by niri): `Mod+Alt+V` opens it in fuzzel, type to filter, Enter copies the entry back (then Ctrl+V). `clipboard --wipe` clears it. Copies marked sensitive by password managers are not kept |
 | Audio | pipewire, pipewire-pulse, pipewire-alsa, pipewire-jack (JACK apps through PipeWire, no jack2), wireplumber, rtkit (realtime priority); push-to-talk for Discord on the mouse side button (`ptt.service`) |
 | Apps | foot, fuzzel, nano (default `EDITOR`, also for `visudo`/`sudoedit`), less, man-db + man-pages, `unzip`/`zip`, `7z` (.7z, .rar, .iso...), DejaVu (fallback) |
-| Font | **Maple Mono NF** (Maple Mono with Nerd Font icons) everywhere: fontconfig default for monospace, sans-serif, serif and system-ui (GTK, Qt/Ladybird, fuzzel, niri, web pages), plus foot (size 11), waybar, mako and GTK's font settings. Downloaded from the upstream GitHub release (`subframe7536/maple-font`, 16 weights, OFL-1.1), pinned by `MAPLE_VERSION` + `MAPLE_SHA256` at the top of `install.sh` (update both to move to a new release). Chinese/Japanese/Korean via Noto Sans CJK. Emoji in color (Noto Color Emoji right after Maple Mono, ahead of DejaVu, whose emoji are black and white; digits and ©/™ stay in Maple Mono). The tty console keeps its bitmap font; Discord uses its own bundled font |
+| Font | **Maple Mono NF** (Maple Mono with Nerd Font icons) everywhere: fontconfig default for monospace, sans-serif, serif and system-ui (GTK, Qt/Ladybird, fuzzel, niri, web pages), plus foot (size 11), the panel, mako and GTK's font settings. Downloaded from the upstream GitHub release (`subframe7536/maple-font`, 16 weights, OFL-1.1), pinned by `MAPLE_VERSION` + `MAPLE_SHA256` at the top of `install.sh` (update both to move to a new release). Chinese/Japanese/Korean via Noto Sans CJK. Emoji in color (Noto Color Emoji right after Maple Mono, ahead of DejaVu, whose emoji are black and white; digits and ©/™ stay in Maple Mono). The tty console keeps its bitmap font; Discord uses its own bundled font |
 | Development | `git` (identity from the prompts, `init.defaultBranch=main`), `base-devel` (gcc, make, fakeroot… for `makepkg`/AUR), `paru` (AUR helper: `paru -S <pkg>`, `paru` alone updates everything) |
 | Claude Code | official native installer (`~/.local/bin/claude`, self-updating); config in `~/.ai/claude` (`CLAUDE_CONFIG_DIR`, set for fish, bash and the niri session) with `model: opus`, dark theme, fullscreen TUI. Log in on the first `claude` run |
 | Shell | `fish` (login shell), minimal monochrome prompt `~/p/dotfiles main ›` (exit code only on failure) and grey syntax colors (errors underlined), `fzf`, `zoxide`, `eza`, `bat` |
@@ -71,7 +71,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel,
 | Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `grub-update` after every `grub` upgrade (pacman hook), `reflector.timer` (refreshes the Brazilian mirrorlist weekly, `/etc/xdg/reflector/reflector.conf`) |
 | Network | NetworkManager (`nmtui` for Wi-Fi); DNS through systemd-resolved, encrypted (see Security) |
 | Flatpak | Flathub (system-wide). **Discord** comes from there (official, verified publisher), sandboxed away from the rest of the home, as a native Wayland client (screen sharing through the portal sees every window; flags in `~/.var/app/com.discordapp.Discord/config/discord-flags.conf`, delete it to go back to XWayland); `flatpak-update.timer` updates apps and runtimes daily. Other apps: `flatpak install flathub <id>` |
-| Updates | waybar shows `upd N` (pending pacman + AUR + Flatpak updates) and, in red, `sec N` (packages whose update fixes a known CVE, from `arch-audit`); hidden when up to date, refreshed hourly. Click it to run `sys-upgrade` (`paru -Syu` + `flatpak update`) in foot |
+| Updates | `sys-updates.timer` checks hourly (user unit, first run 2 min after login): the panel shows `upd N` (pending pacman + AUR + Flatpak updates) and, inverted, `sec N` (packages whose update fixes a known CVE, from `arch-audit`); nothing when up to date. A notification pops up when new security fixes appear. Click it in the panel to run `sys-upgrade` (`paru -Syu` + `flatpak update`) in foot |
 | Locale | America/Porto_Velho, en_US.UTF-8, `us` keyboard (console, niri and XWayland) |
 
 Root is locked; administration via `sudo` (`wheel` group).
@@ -79,7 +79,8 @@ Root is locked; administration via `sudo` (`wheel` group).
 **Ladybird is alpha.** Many sites work, but complex web apps (Google Meet, Discord web) may
 break or lack features such as WebRTC. If one does not work, install a second browser for it,
 e.g. `sudo pacman -S firefox`. The AUR step needs internet at install time; if the AUR is down
-the install still finishes and prints what to run later (`paru -S ladybird-bin`).
+the install still finishes and prints what to run later (`paru -S ladybird-bin eww`); until then
+there is no status panel.
 
 ## Snapshots (btrfs + snapper)
 
@@ -150,7 +151,7 @@ Scripts with `#!/bin/bash` keep running with bash. To switch back: `chsh -s /bin
   `resolvectl status`. On a network that blocks port 853 (some corporate or hotel networks)
   DNS stops working: set `DNSOverTLS=opportunistic` there and `sudo systemctl restart systemd-resolved`.
 - **Known vulnerabilities:** `arch-audit` lists installed packages with a CVE; `arch-audit -u`
-  only those an update already fixes (the waybar `sec N` count).
+  only those an update already fixes (the panel's `sec N` count, also notified).
 - **Physical access:** unencrypted disk and emergency shell allowed. Whoever has the PC in
   hand has the data (no LUKS, by decision).
 
@@ -223,8 +224,8 @@ while an X11 window is focused. This install does push-to-talk **in PipeWire, fo
   focused.
 - **Other apps are not affected**: Meet, Zoom, recorders use the mic normally, no button needed.
 - In Discord: **Input mode = Voice Activity** (not Push to Talk), sensitivity automatic.
-- `Mod+Shift+M` (or `ptt-toggle` in a terminal) pauses/resumes it. Paused = Discord's mic
-  always on.
+- `Mod+Shift+M` (or `ptt-toggle` in a terminal) pauses/resumes it, with a notification. Paused =
+  Discord's mic always on; the panel (`Mod+Space`) says so until it is resumed.
 - Which apps are gated: `PTT_APPS=discord,vesktop` (matched against the app and binary name).
   Check Discord shows up muted with `wpctl status` (under *Streams*) while in a voice channel.
 - niri swallows the side button (`MouseBack` bind), so browsers do not go "Back" while you talk.

@@ -52,7 +52,7 @@ PACKAGES=(
   niri xwayland-satellite xdg-desktop-portal-gnome polkit
   # screen lock and idle lock
   swaylock swayidle
-  # audio (pipewire-jack: JACK clients go through PipeWire; otherwise ffmpeg/waybar pull jack2,
+  # audio (pipewire-jack: JACK clients go through PipeWire; otherwise ffmpeg pulls jack2,
   # a separate server that would sit unused)
   pipewire pipewire-pulse pipewire-alsa pipewire-jack wireplumber rtkit
   # terminal, launcher and fallback font (foot/fuzzel do not render without a font; the main
@@ -79,9 +79,10 @@ PACKAGES=(
   mise
   # push-to-talk daemon reads the mouse through evdev
   python-evdev
-  # status bar; dconf holds the system-wide dark theme default; gnome-themes-extra ships
-  # Adwaita-dark for GTK 3 (also what Qt's gtk3 platform theme, i.e. Ladybird, follows)
-  waybar dconf gnome-themes-extra
+  # dconf holds the system-wide dark theme default; gnome-themes-extra ships Adwaita-dark for
+  # GTK 3 (also what Qt's gtk3 platform theme, i.e. Ladybird, follows). No bar: the status panel
+  # (Mod+Space) is eww, from the AUR (install_aur_apps)
+  dconf gnome-themes-extra
   # keeps the Brazilian mirrorlist fresh (reflector.timer, weekly)
   reflector
   # Ladybird (AUR, Qt 6): native Wayland for Qt + media codecs for video/audio
@@ -93,14 +94,14 @@ PACKAGES=(
   # keyring (Secret Service: apps keep logins/tokens encrypted, unlocked by the login password)
   # + SSH agent (gcr-ssh-agent); wallpaper (niri draws no background)
   gnome-keyring swaybg
-  # audio mixer (waybar volume click): output device, per-app volume, mic
+  # audio mixer (panel's mixer button): output device, per-app volume, mic
   wiremix
   # code editor (GPU-drawn: Vulkan through vulkan-radeon); updates come from pacman
   zed
   # notify-send: scripts and terminal apps send desktop notifications through it
   libnotify
   # sandboxed apps from Flathub (Discord comes from there, see install_flatpaks); arch-audit lists
-  # installed packages with known CVEs (waybar updates module)
+  # installed packages with known CVEs (sys-updates: panel + notification)
   flatpak arch-audit
 )
 
@@ -545,7 +546,7 @@ install_aur_apps() {
   # makepkg never runs as root: the build runs as the user, allowed to call ONLY pacman
   # without a password, and only during this step. Not fatal: if the AUR is down the system
   # still works and the warning says what to run later.
-  log "AUR: paru + Ladybird"
+  log "AUR: paru + Ladybird + eww (status panel)"
   echo "$INSTALL_USER ALL=(root) NOPASSWD: /usr/bin/pacman" > /mnt/etc/sudoers.d/99-install-aur
   chmod 0440 /mnt/etc/sudoers.d/99-install-aur
   if arch-chroot /mnt sudo -u "$INSTALL_USER" -H env KEY="$LADYBIRD_KEY" bash -euo pipefail -c '
@@ -554,9 +555,11 @@ install_aur_apps() {
       (cd paru-bin && makepkg -si --noconfirm)
       curl -fsSL https://apt.ladybird.org/ladybird.asc | gpg --batch --import
       gpg --batch --list-keys "$KEY" >/dev/null
-      paru -S --noconfirm --skipreview ladybird-bin
+      # eww builds from source (Rust, ~3 min); --removemake drops the toolchain afterwards. paru
+      # imports the keys of its signed git tag (upstream + GitHub) on its own
+      paru -S --noconfirm --skipreview --removemake ladybird-bin eww
       gpgconf --kill all
-      rm -rf ~/.cache/paru "$PWD"'; then
+      rm -rf ~/.cache/paru ~/.cargo "$PWD"'; then
     # default browser: Ladybird
     local desktop m
     desktop=$(arch-chroot /mnt pacman -Qlq ladybird-bin | grep -m1 '/applications/.*\.desktop$' | xargs -r basename)
@@ -568,7 +571,7 @@ install_aur_apps() {
       done
     fi
   else
-    echo "WARNING: AUR step failed; after the first login run: paru -S ladybird-bin (or rerun the paru-bin build)"
+    echo "WARNING: AUR step failed; after the first login run: paru -S ladybird-bin eww (or rerun the paru-bin build)"
   fi
   arch-chroot /mnt sudo -u "$INSTALL_USER" gpgconf --kill all 2>/dev/null || true
   rm -f /mnt/etc/sudoers.d/99-install-aur
@@ -648,7 +651,7 @@ enable_services() {
   chroot_run "systemctl enable ${services[*]}"
   # GNOME file indexer (comes with nautilus from the gnome portal): never run it
   chroot_run "systemctl --global mask localsearch-3.service localsearch-control-3.service localsearch-writeback-3.service"
-  chroot_run "systemctl --global enable ptt.service gnome-keyring-daemon.socket gcr-ssh-agent.socket"
+  chroot_run "systemctl --global enable gnome-keyring-daemon.socket gcr-ssh-agent.socket"
   # Last step that touches /etc/resolv.conf: earlier steps need the live ISO's DNS in the chroot
   ln -sf ../run/systemd/resolve/stub-resolv.conf /mnt/etc/resolv.conf
 }

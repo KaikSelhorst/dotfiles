@@ -1,0 +1,8 @@
+[Unit]
+Description=Check for pending updates and security fixes (panel, Mod+Space)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/sys-updates --notify
+Nice=19

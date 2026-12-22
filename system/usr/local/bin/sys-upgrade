@@ -1,12 +1,12 @@
 #!/bin/sh
-# Updates everything: repos + AUR (paru), then Flatpak; refreshes the waybar module.
+# Updates everything: repos + AUR (paru), then Flatpak; refreshes the panel's update count.
 # No set -e on purpose: Flatpak still updates if pacman/paru fails, and the window always stays
-# open with the result (it runs in its own foot window from waybar).
+# open with the result (it runs in its own foot window from the panel).
 set -u
 rc=0
 if command -v paru >/dev/null; then paru -Syu || rc=$?; else sudo pacman -Syu || rc=$?; fi
 flatpak update || rc=$?
-pkill -RTMIN+9 -x waybar 2>/dev/null || true
+sys-updates >/dev/null 2>&1 || true
 if [ "$rc" -eq 0 ]; then printf '\nDone.'; else printf '\nFAILED (exit %s): see the messages above.' "$rc"; fi
 printf ' Press Enter to close.'; read -r _
 exit "$rc"

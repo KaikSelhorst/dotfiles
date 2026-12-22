@@ -427,20 +427,37 @@ check_polkit_prompt() {
   check "polkit prompt: success clears the wrong attempt (faillock clean)" on_vm 'test -z "$(S faillock --user "$USER" | tail -n +3)"'
 }
 
-# waybar and dark theme
+panel_open() { on_vm 'session; niri msg layers | grep -q "Namespace: \"panel\""'; }
+panel_closed() { ! panel_open; }
+
+# status panel (eww, Mod+Space) and dark theme
 check_desktop() {
-  check "waybar running (started by niri)" on_vm 'pgrep -x waybar'
-  # minimal bar: the ptt module prints nothing (hidden) while push-to-talk is on, "ptt off" when paused
-  check "waybar minimal: no cpu/ram/network/title, ptt shown only when paused" on_vm '
-      c=~/.config/waybar/config.jsonc;
-      ! grep -qE "\"(cpu|memory|network|niri/window)\"" $c &&
-      e=$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))[\"custom/ptt\"][\"exec\"])" $c) &&
-      test -z "$(sh -c "$e")" &&
-      : > "$XDG_RUNTIME_DIR/ptt-off" &&
-      test "$(sh -c "$e")" = "ptt off";
-      r=$?;
+  check "no bar: waybar not installed nor started" on_vm '! pacman -Q waybar && ! pgrep -x waybar'
+  check "eww daemon started by niri (panel init), panel hidden at login" on_vm '
+      pgrep -xo eww >/dev/null &&
+      grep -qx "spawn-at-startup \"panel\" \"init\"" ~/.config/niri/config.kdl &&
+      session && ! niri msg layers | grep -q "Namespace: \"panel\""'
+  # eww starts the StatusNotifierWatcher only when a systray is built: panel init does it once
+  check "tray alive while the panel is closed (StatusNotifierWatcher owned by eww)" on_vm '
+      busctl --user status org.kde.StatusNotifierWatcher | grep -qx "Comm=eww"'
+  if [[ $VM_GPU == gl ]]; then
+    # the real key: Super+Space through the virtual keyboard
+    monitor "sendkey meta_l-spc" >/dev/null; sleep 2
+    check "Mod+Space opens the panel (layer surface on the focused output)" panel_open
+    check "screenshot of the panel -> shots/validate-panel.png" niri_shot validate-panel
+    monitor "sendkey meta_l-spc" >/dev/null; sleep 2
+    check "Mod+Space again closes it" panel_closed
+  else
+    log "SKIP  Mod+Space opens/closes the panel: VM_GPU=none, niri has no monitor"
+  fi
+  check "panel-status: volume, focused monitor's workspaces, paused push-to-talk" on_vm '
+      session;
+      : > "$XDG_RUNTIME_DIR/ptt-off";
+      j=$(panel-status);
       rm -f "$XDG_RUNTIME_DIR/ptt-off";
-      exit $r'
+      printf "%s" "$j" | python3 -c "import json,sys;d=json.load(sys.stdin);assert d[\"ptt_off\"] is True and 0<=d[\"vol\"]<=150 and d[\"ws\"] and any(w[\"active\"] for w in d[\"ws\"])" &&
+      panel-status | python3 -c "import json,sys;assert json.load(sys.stdin)[\"ptt_off\"] is False"'
+  check "ptt-toggle notifies (no bar shows the state)" on_vm 'grep -q "notify-send" /usr/local/bin/ptt-toggle'
   # theme: a test theme (copy of mono, red focus ring) is switched to and back; configs follow the link
   check "theme: mono is current, lists themes, switches (niri, zed link) and back" on_vm '
       session;
@@ -459,7 +476,7 @@ check_desktop() {
       rm -rf ~/.config/themes/vmtest;
       test $r -ne 0 &&
       test "$(readlink ~/.config/themes/current)" = mono &&
-      pgrep -x waybar >/dev/null &&
+      pgrep -xo eww >/dev/null &&
       pgrep -x swaybg >/dev/null'
   check "monochrome theme: foot and fuzzel configs valid, GTK accent slate" on_vm '
       fuzzel --check-config &&
@@ -496,7 +513,6 @@ check_desktop() {
       test "$(command -v zeditor)" = /usr/local/bin/zeditor &&
       grep -q "exec env -u DISPLAY /usr/bin/zeditor" /usr/local/bin/zeditor &&
       python3 -c "import json,sys;assert json.load(open(sys.argv[1]))[\"terminal\"][\"env\"][\"DISPLAY\"]==\":0\"" ~/.config/zed/settings.json'
-  check "waybar config is valid JSON" on_vm 'python3 -c "import json;json.load(open(\"$HOME/.config/waybar/config.jsonc\"))"'
   check "dark theme: gsettings prefer-dark + Adwaita-dark" on_vm '
       gsettings get org.gnome.desktop.interface color-scheme | grep -q prefer-dark &&
       gsettings get org.gnome.desktop.interface gtk-theme | grep -q Adwaita-dark'
@@ -553,11 +569,11 @@ check_desktop() {
       fc-list : family | grep -qx "Maple Mono NF"'
   check "Maple Mono NF is the default for every generic family" on_vm 'for f in monospace sans-serif serif system-ui; do test "$(fc-match -f "%{family[0]}" "$f")" = "Maple Mono NF" || exit 1; done'
   check "emoji: color font for emoji, text fonts keep digits and ©" on_vm 'for f in monospace sans-serif; do test "$(fc-match -f "%{family[0]}" "$f:charset=1f600")" = "Noto Color Emoji" && test "$(fc-match -f "%{family[0]}" "$f:charset=30 a9")" != "Noto Color Emoji" || exit 1; done'
-  check "Maple Mono NF in GTK, foot, waybar and mako" on_vm '
+  check "Maple Mono NF in GTK, foot, the panel and mako" on_vm '
       gsettings get org.gnome.desktop.interface font-name | grep -q "Maple Mono NF 11" &&
       gsettings get org.gnome.desktop.interface monospace-font-name | grep -q "Maple Mono NF" &&
       grep -qx "font=Maple Mono NF:size=11" ~/.config/foot/foot.ini &&
-      grep -q "\"Maple Mono NF\"" ~/.config/waybar/style.css &&
+      grep -q "\"Maple Mono NF\"" ~/.config/eww/eww.scss &&
       grep -qx "font=Maple Mono NF 11" ~/.config/mako/config'
   # the tty login (PAM) unlocked the login keyring: a secret goes in and comes back without a prompt
   check "keyring unlocked at login: secret stored and read back, no prompt" on_vm '
@@ -598,7 +614,7 @@ check_desktop() {
       test -f /usr/share/icons/macOS/index.theme &&
       test -f /usr/share/licenses/apple-cursor/LICENSE'
   check "cursor: niri uses it and exports it to apps (XCURSOR_THEME=macOS, size 24)" on_vm '
-      e=$(tr "\0" "\n" < /proc/$(pgrep -x waybar)/environ) &&
+      e=$(tr "\0" "\n" < /proc/$(pgrep -xo eww)/environ) &&
       grep -qx XCURSOR_THEME=macOS <<<"$e" &&
       grep -qx XCURSOR_SIZE=24 <<<"$e"'
   check "cursor: GTK (gsettings) and the X11 fallback point to macOS" on_vm '
@@ -648,13 +664,24 @@ check_flatpak() {
 # updates notifier
 check_updates_notifier() {
   check "arch-audit works" on_vm 'arch-audit >/dev/null; test $? -le 1'
-  check "sys-updates prints valid waybar JSON" on_vm '
+  check "sys-updates prints JSON and caches it for the panel" on_vm '
       out=$(timeout 120 sys-updates) &&
-      printf "%s" "$out" | python3 -c "import json,sys;d=json.load(sys.stdin);assert \"text\" in d"'
-  check "waybar has the updates module (click -> sys-upgrade)" on_vm '
-      grep -q "\"custom/updates\"" ~/.config/waybar/config.jsonc &&
-      grep -q "sys-upgrade" ~/.config/waybar/config.jsonc &&
+      printf "%s" "$out" | python3 -c "import json,sys;d=json.load(sys.stdin);assert \"text\" in d" &&
+      test "$(cat ~/.cache/sys-updates.json)" = "$out"'
+  check "panel shows the cached count (upd/sec), click -> sys-upgrade" on_vm '
+      cp ~/.cache/sys-updates.json /tmp/su.json &&
+      printf "%s\n" "{\"text\": \"upd 3 sec 1\", \"class\": \"security\", \"tooltip\": \"x\"}" > ~/.cache/sys-updates.json &&
+      panel-status | python3 -c "import json,sys;u=json.load(sys.stdin)[\"upd\"];assert u[\"text\"]==\"upd 3 sec 1\" and u[\"class\"]==\"security\"";
+      r=$?;
+      cp /tmp/su.json ~/.cache/sys-updates.json;
+      test $r -eq 0 &&
+      grep -q "sys-upgrade" ~/.config/eww/eww.yuck &&
       command -v sys-upgrade'
+  check "sys-updates.timer enabled (hourly), service runs clean" on_vm '
+      systemctl --user is-enabled -q sys-updates.timer &&
+      systemctl --user is-active -q sys-updates.timer &&
+      timeout 180 systemctl --user start sys-updates.service &&
+      test "$(systemctl --user show -P Result sys-updates.service)" = success'
 }
 
 # paru + Ladybird
@@ -664,6 +691,10 @@ check_aur() {
       pacman -Q ladybird-bin qt6-wayland ffmpeg &&
       grep -q "x-scheme-handler/https=.*\.desktop" ~/.config/mimeapps.list &&
       test -e "/usr/share/applications/$(sed -n "s/^x-scheme-handler\/https=//p" ~/.config/mimeapps.list)"'
+  check "eww (status panel) installed, Rust toolchain and cargo cache gone" on_vm '
+      pacman -Q eww &&
+      ! pacman -Q rust &&
+      test ! -e ~/.cargo'
   check "temporary AUR sudo rule removed" on_vm 'S test ! -e /etc/sudoers.d/99-install-aur'
 }
 
@@ -708,7 +739,7 @@ check_install_tuning() {
   check "session.slice (niri, PipeWire) weighted ahead of apps: CPU and IO 500" on_vm '
       test "$(systemctl --user show session.slice -p CPUWeight --value)" = 500 &&
       test "$(systemctl --user show session.slice -p IOWeight --value)" = 500 &&
-      grep -q app.slice /proc/$(pgrep -x waybar)/cgroup'
+      grep -q app.slice /proc/$(pgrep -xo eww)/cgroup'
   check "makepkg builds with every core (MAKEFLAGS -j\$(nproc))" on_vm 'test "$(bash -c "source /etc/makepkg.conf; for f in /etc/makepkg.conf.d/*.conf; do source \$f; done; echo \$MAKEFLAGS")" = "-j$(nproc)"'
   check "makepkg: no debug packages (!debug), no *-debug installed" on_vm '
       test -z "$(pacman -Qq | grep -- "-debug$")" &&

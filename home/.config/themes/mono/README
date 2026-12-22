@@ -1,6 +1,6 @@
 mono: greys from #121212 to #f5f5f5, no accent color; alerts stand out by inversion.
 Files of a theme (all of them are required, `theme` checks):
-  waybar.css   @define-color names used by ~/.config/waybar/style.css
+  eww.scss     SCSS color variables used by the panel, ~/.config/eww/eww.scss
   foot.ini     [colors-dark] (new terminals)
   fuzzel.ini   [colors]
   mako         colors (+ [urgency=critical])

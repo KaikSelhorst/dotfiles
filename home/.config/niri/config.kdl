@@ -239,8 +239,9 @@ layout {
 // which may be more convenient to use.
 // See the binds section below for more spawn examples.
 
-// This line starts waybar, a commonly used bar for Wayland compositors.
-spawn-at-startup "waybar"
+// arch-install: no bar. The status panel (eww; Mod+Space) starts hidden; its daemon also holds
+// the tray, so apps started later still get their tray icon
+spawn-at-startup "panel" "init"
 // Wallpaper: ~/.config/wallpaper if it exists, else a solid color (set one with `wallpaper <image>`)
 spawn-at-startup "wallpaper"
 // clipboard history (text and images) for `clipboard` / Mod+Alt+V
@@ -300,7 +301,14 @@ layer-rule {
     place-within-backdrop true
 }
 
-// arch-install: the audio mixer (waybar volume click) floats in the middle of the screen
+// arch-install: the status panel (Mod+Space) gets the windows' shadow and corners
+layer-rule {
+    match namespace="^panel$"
+    shadow { on; }
+    geometry-corner-radius 6
+}
+
+// arch-install: the audio mixer (panel's mixer button) floats in the middle of the screen
 window-rule {
     match app-id="^audio-mixer$"
     open-floating true
@@ -339,7 +347,7 @@ window-rule {
     // block-out-from "screencast"
 }
 
-// arch-install: rounded corners on every window, the same 6 px as waybar, fuzzel and mako
+// arch-install: rounded corners on every window, the same 6 px as the panel, fuzzel and mako
 window-rule {
     geometry-corner-radius 6
     clip-to-geometry true
@@ -351,6 +359,7 @@ binds {
     Mod+Shift+M hotkey-overlay-title="Pause/resume push-to-talk" { spawn "ptt-toggle"; }
 
     Mod+N hotkey-overlay-title="Dismiss notifications" { spawn "makoctl" "dismiss" "--all"; }
+    Mod+Space repeat=false hotkey-overlay-title="Status Panel (time, volume, tray...)" { spawn "panel"; }
 
     // Keys consist of modifiers separated by + signs, followed by an XKB key name
     // in the end. To find an XKB name for a particular key, you may use a program

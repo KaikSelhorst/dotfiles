@@ -20,9 +20,9 @@ sudo ./setup.sh
 
 `setup.sh` copies the files over the installed ones (executables keep 755, `sudoers.d` gets 440,
 files under the home belong to you), checks the ones that could break something (firewall,
-sudoers, niri config, waybar JSON, push-to-talk daemon) and reloads units, sysctl, udev rules and
+sudoers, niri config, push-to-talk daemon), enables the user units (push-to-talk, update check) and reloads units, sysctl, udev rules and
 the firewall. Running it again is safe. It never deletes anything: a file removed from the repo
-stays on the system until you delete it there too. niri, waybar, fish and the session
+stays on the system until you delete it there too. niri, the panel, fish and the session
 environment pick up changes at the next login (niri also reloads its config on save).
 
 Machine-specific firewall openings go in `/etc/nftables.d/*.nft` (not managed here), e.g.

@@ -1,0 +1,62 @@
+; Status panel, bottom-right corner: Mod+Space (`panel`) opens and closes it. It holds what a bar
+; would show: clock and calendar, volume, workspaces, pending updates, paused push-to-talk, tray.
+; Colors: the current theme (eww.scss imports ~/.config/themes/current/eww.scss).
+
+; refreshed once a second, only while the panel is open (eww polls nothing for closed windows)
+(defpoll status :interval "1s"
+  :initial '{"vol":0,"muted":false,"icon":"󰕾","ws":[],"upd":{"text":"","class":"","tooltip":""},"ptt_off":false}'
+  `panel-status`)
+
+(defwindow panel
+  :monitor 0  ; fallback: `panel` opens it on the focused monitor
+  :geometry (geometry :anchor "bottom right" :x "16px" :y "16px")
+  :stacking "overlay"
+  :exclusive false
+  :focusable false
+  :namespace "panel"
+  (box :class "panel" :orientation "v" :space-evenly false :spacing 12 :width 300
+    (box :class "clock" :orientation "v" :space-evenly false
+      (label :class "time" :halign "start" :text {formattime(EWW_TIME, "%H:%M")})
+      (label :class "date" :halign "start" :text {formattime(EWW_TIME, "%A, %d %B %Y")}))
+    (calendar :class "calendar" :show-week-numbers false)
+    (volume)
+    (workspaces)
+    (box :class "alerts" :orientation "v" :space-evenly false :spacing 6
+         :visible {status.upd.text != "" || status.ptt_off}
+      (button :class "alert ${status.upd.class}" :visible {status.upd.text != ""}
+              :tooltip {status.upd.tooltip}
+              :onclick "panel close; foot -e sys-upgrade &"
+        (label :halign "start" :text "${status.upd.text}  ›  upgrade"))
+      (button :class "alert ptt" :visible {status.ptt_off}
+              :onclick "ptt-toggle"
+        (label :halign "start" :text "push-to-talk paused  ›  resume")))
+    (systray :class "tray" :halign "start" :spacing 8 :icon-size 18 :prepend-new true)))
+
+(defwidget volume []
+  (box :class "volume ${status.muted ? 'muted' : ''}" :space-evenly false :spacing 10
+    (button :class "icon" :tooltip "mute"
+            :onclick "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+      {status.icon})
+    (scale :class "slider" :hexpand true :min 0 :max 101 :value {status.vol}
+           :onchange "wpctl set-volume @DEFAULT_AUDIO_SINK@ {}%")
+    (label :class "percent" :width 40 :xalign 1 :text "${status.vol}%")
+    (button :class "mixer" :tooltip "audio mixer"
+            :onclick "panel close; audio-mixer &"
+      "󰒓")))
+
+(defwidget workspaces []
+  (box :class "workspaces" :space-evenly false :spacing 4
+    (for w in {status.ws}
+      (button :class "ws ${w.active ? 'active' : ''} ${w.busy ? 'busy' : ''}"
+              :onclick "niri msg action focus-workspace ${w.idx}"
+        {w.active ? "" : (w.busy ? "" : "")}))))
+
+; Opened and closed once at login by `panel init`: eww starts the tray (StatusNotifierWatcher) only
+; when a systray widget is first built, and keeps it after that. Behind everything, nothing shown.
+(defwindow tray-init
+  :monitor 0
+  :geometry (geometry :anchor "top left" :width "1px" :height "1px")
+  :stacking "bg"
+  :focusable false
+  :namespace "panel-tray-init"
+  (systray :visible false))

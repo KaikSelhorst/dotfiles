@@ -1,4 +1,4 @@
-# Audio mixer opened by a click on the waybar volume (audio-mixer). Monochrome like the desktop.
+# Audio mixer (audio-mixer) opened by the panel's mixer button (Mod+Space). Monochrome like the desktop.
 # Tabs: output devices (monitor / headphones) first, then per-app volume, mic, recording apps.
 theme = "nocolor"
 mouse = true

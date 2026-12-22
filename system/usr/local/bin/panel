@@ -1,0 +1,30 @@
+#!/bin/sh
+# panel [open|close|toggle]: the status panel in the bottom-right corner (eww; Mod+Space toggles).
+# eww itself starts with the session (niri spawn-at-startup "panel" "init"): its daemon keeps the
+# tray (StatusNotifierWatcher) alive, so apps started later (Discord) still get a tray icon.
+# Opening reopens the window on the focused monitor (two monitors of the same model: the first
+# one GTK lists). Config: ~/.config/eww.
+set -eu
+eww() { command eww --config "$HOME/.config/eww" "$@"; }
+is_open() { eww active-windows 2>/dev/null | grep -q ': panel$'; }
+
+case "${1:-toggle}" in
+  init)
+    eww ping >/dev/null 2>&1 || eww daemon >/dev/null 2>&1 </dev/null
+    # wait for the daemon's socket, then start the tray (see tray-init in eww.yuck)
+    for _ in 1 2 3 4 5 6 7 8 9 10; do eww ping >/dev/null 2>&1 && break; sleep 0.3; done
+    eww open tray-init >/dev/null && sleep 0.5 && eww close tray-init >/dev/null ;;
+  open)
+    eww close panel >/dev/null 2>&1 || true
+    # GTK on Wayland knows monitors by model (EDID), not by connector: pick the focused one's
+    model=$(niri msg -j focused-output 2>/dev/null | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
+    if [ -z "$model" ] || ! eww open panel --screen "$model" >/dev/null 2>&1; then
+      eww open panel >/dev/null
+    fi ;;
+  close)
+    eww close panel >/dev/null 2>&1 || true ;;
+  toggle)
+    if is_open; then exec "$0" close; else exec "$0" open; fi ;;
+  *)
+    echo "usage: panel [open|close|toggle]" >&2; exit 2 ;;
+esac

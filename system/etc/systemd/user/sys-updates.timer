@@ -1,0 +1,9 @@
+[Unit]
+Description=Hourly check for pending updates and security fixes
+
+[Timer]
+OnStartupSec=2min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target

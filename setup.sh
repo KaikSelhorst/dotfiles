@@ -93,7 +93,6 @@ log "Checking"
 in_root "nft -c -f /etc/nftables.conf"
 in_root "visudo -c >/dev/null"
 in_root "python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' /usr/local/bin/ptt-daemon"
-in_root "python3 -c 'import json, sys; json.load(open(sys.argv[1]))' '$home_rel/.config/waybar/config.jsonc'"
 in_root "sudo -u '$TARGET_USER' niri validate -c '$home_rel/.config/niri/config.kdl'"
 in_root "python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' /usr/local/bin/polkit-agent"
 in_root "python3 -c 'import gi; gi.require_version(\"PolkitAgent\", \"1.0\"); from gi.repository import PolkitAgent'" \
@@ -101,11 +100,13 @@ in_root "python3 -c 'import gi; gi.require_version(\"PolkitAgent\", \"1.0\"); fr
 
 log "Applying"
 in_root "dconf update"
+# user units of these dotfiles (system/etc/systemd/user), for every user
+in_root "systemctl --global enable ptt.service sys-updates.timer >/dev/null 2>&1"
 if [[ -z $ROOT ]]; then
   # running system: pick the changes up now (sysctl, udev rules, units, firewall)
   systemctl daemon-reload
   sysctl --system >/dev/null
   udevadm control --reload
   if systemctl is-active -q nftables; then systemctl reload nftables; fi
-  echo "Done. Session-level changes (niri, waybar, fish, environment) apply at the next login."
+  echo "Done. Session-level changes (niri, the panel, fish, environment) apply at the next login."
 fi
