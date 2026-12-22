@@ -450,13 +450,22 @@ check_desktop() {
   else
     log "SKIP  Mod+Space opens/closes the panel: VM_GPU=none, niri has no monitor"
   fi
-  check "panel-status: volume, focused monitor's workspaces, paused push-to-talk" on_vm '
+  check "panel-status: volume, paused push-to-talk" on_vm '
       session;
       : > "$XDG_RUNTIME_DIR/ptt-off";
       j=$(panel-status);
       rm -f "$XDG_RUNTIME_DIR/ptt-off";
-      printf "%s" "$j" | python3 -c "import json,sys;d=json.load(sys.stdin);assert d[\"ptt_off\"] is True and 0<=d[\"vol\"]<=150 and d[\"ws\"] and any(w[\"active\"] for w in d[\"ws\"])" &&
+      printf "%s" "$j" | python3 -c "import json,sys;d=json.load(sys.stdin);assert d[\"ptt_off\"] is True and 0<=d[\"vol\"]<=150" &&
       panel-status | python3 -c "import json,sys;assert json.load(sys.stdin)[\"ptt_off\"] is False"'
+  check "panel: calendar under the date, power row (lock, suspend, log out; reboot/power off armed by a first click)" on_vm '
+      y=~/.config/eww/eww.yuck;
+      grep -q ":reveal calendar" $y &&
+      grep -q "swaylock -f" $y &&
+      grep -q "systemctl suspend" $y &&
+      grep -q "niri msg action quit" $y &&
+      grep -q "\[ .\${confirm}. = reboot \] && systemctl reboot || eww update confirm=reboot" $y &&
+      grep -q "\[ .\${confirm}. = poweroff \] && systemctl poweroff || eww update confirm=poweroff" $y &&
+      grep -q "calendar=false confirm=\"\"" /usr/local/bin/panel'
   check "ptt-toggle notifies (no bar shows the state)" on_vm 'grep -q "notify-send" /usr/local/bin/ptt-toggle'
   # theme: a test theme (copy of mono, red focus ring) is switched to and back; configs follow the link
   check "theme: mono is current, lists themes, switches (niri, zed link) and back" on_vm '

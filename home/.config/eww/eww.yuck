@@ -1,10 +1,16 @@
 ; Status panel, bottom-right corner: Mod+Space (`panel`) opens and closes it. It holds what a bar
-; would show: clock and calendar, volume, workspaces, pending updates, paused push-to-talk, tray.
+; would show: clock (click the date: calendar), volume, pending updates, paused push-to-talk, tray,
+; plus lock / suspend / log out / reboot / power off.
 ; Colors: the current theme (eww.scss imports ~/.config/themes/current/eww.scss).
+
+; calendar shown under the date (click it); `panel open` starts with it folded
+(defvar calendar false)
+; reboot and power off ask for a second click: the action waiting for it ("" = none)
+(defvar confirm "")
 
 ; refreshed once a second, only while the panel is open (eww polls nothing for closed windows)
 (defpoll status :interval "1s"
-  :initial '{"vol":0,"muted":false,"icon":"󰕾","ws":[],"upd":{"text":"","class":"","tooltip":""},"ptt_off":false}'
+  :initial '{"vol":0,"muted":false,"icon":"󰕾","upd":{"text":"","class":"","tooltip":""},"ptt_off":false}'
   `panel-status`)
 
 (defwindow panel
@@ -17,10 +23,12 @@
   (box :class "panel" :orientation "v" :space-evenly false :spacing 12 :width 300
     (box :class "clock" :orientation "v" :space-evenly false
       (label :class "time" :halign "start" :text {formattime(EWW_TIME, "%H:%M")})
-      (label :class "date" :halign "start" :text {formattime(EWW_TIME, "%A, %d %B %Y")}))
-    (calendar :class "calendar" :show-week-numbers false)
+      (button :class "date" :halign "start" :tooltip "calendar"
+              :onclick "eww update calendar=${!calendar}"
+        "${formattime(EWW_TIME, '%A, %d %B %Y')}  ${calendar ? '▴' : '▾'}"))
+    (revealer :transition "slidedown" :duration "150ms" :reveal calendar
+      (calendar :class "calendar" :show-week-numbers false))
     (volume)
-    (workspaces)
     (box :class "alerts" :orientation "v" :space-evenly false :spacing 6
          :visible {status.upd.text != "" || status.ptt_off}
       (button :class "alert ${status.upd.class}" :visible {status.upd.text != ""}
@@ -30,7 +38,25 @@
       (button :class "alert ptt" :visible {status.ptt_off}
               :onclick "ptt-toggle"
         (label :halign "start" :text "push-to-talk paused  ›  resume")))
-    (systray :class "tray" :halign "start" :spacing 8 :icon-size 18 :prepend-new true)))
+    (systray :class "tray" :halign "start" :spacing 8 :icon-size 18 :prepend-new true)
+    (power)))
+
+(defwidget power []
+  (box :class "power" :orientation "v" :space-evenly false :spacing 6
+    (box :space-evenly true
+      (button :class "action" :tooltip "lock" :onclick "panel close; swaylock -f &" "")
+      ; swayidle locks the screen before sleeping
+      (button :class "action" :tooltip "suspend" :onclick "panel close; systemctl suspend" "󰤄")
+      ; niri asks for confirmation itself
+      (button :class "action" :tooltip "log out" :onclick "panel close; niri msg action quit" "󰍃")
+      (button :class "action ${confirm == 'reboot' ? 'armed' : ''}" :tooltip "reboot"
+              :onclick "[ '${confirm}' = reboot ] && systemctl reboot || eww update confirm=reboot"
+        "󰜉")
+      (button :class "action ${confirm == 'poweroff' ? 'armed' : ''}" :tooltip "power off"
+              :onclick "[ '${confirm}' = poweroff ] && systemctl poweroff || eww update confirm=poweroff"
+        "󰐥"))
+    (label :class "confirm" :visible {confirm != ""}
+           :text "click again to ${confirm == 'reboot' ? 'reboot' : 'power off'}")))
 
 (defwidget volume []
   (box :class "volume ${status.muted ? 'muted' : ''}" :space-evenly false :spacing 10
@@ -43,13 +69,6 @@
     (button :class "mixer" :tooltip "audio mixer"
             :onclick "panel close; audio-mixer &"
       "󰒓")))
-
-(defwidget workspaces []
-  (box :class "workspaces" :space-evenly false :spacing 4
-    (for w in {status.ws}
-      (button :class "ws ${w.active ? 'active' : ''} ${w.busy ? 'busy' : ''}"
-              :onclick "niri msg action focus-workspace ${w.idx}"
-        {w.active ? "" : (w.busy ? "" : "")}))))
 
 ; Opened and closed once at login by `panel init`: eww starts the tray (StatusNotifierWatcher) only
 ; when a systray widget is first built, and keeps it after that. Behind everything, nothing shown.

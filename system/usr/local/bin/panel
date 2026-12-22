@@ -16,6 +16,7 @@ case "${1:-toggle}" in
     eww open tray-init >/dev/null && sleep 0.5 && eww close tray-init >/dev/null ;;
   open)
     eww close panel >/dev/null 2>&1 || true
+    eww update calendar=false confirm=""
     # GTK on Wayland knows monitors by model (EDID), not by connector: pick the focused one's
     model=$(niri msg -j focused-output 2>/dev/null | sed -n 's/.*"model":"\([^"]*\)".*/\1/p')
     if [ -z "$model" ] || ! eww open panel --screen "$model" >/dev/null 2>&1; then

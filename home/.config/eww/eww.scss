@@ -15,6 +15,7 @@ tooltip { background: $bg; border: 1px solid $border; border-radius: 6px; color:
 
 .clock .time { font-size: 32px; font-weight: bold; color: $bright; }
 .clock .date { color: $hover; }
+.clock .date:hover { color: $bright; }
 
 .calendar { padding: 4px 0; color: $fg; }
 .calendar.header { color: $bright; font-weight: bold; }
@@ -33,14 +34,16 @@ tooltip { background: $bg; border: 1px solid $border; border-radius: 6px; color:
 .volume.muted .slider highlight { background: $muted; }
 .slider slider { background: $bright; border-radius: 6px; min-width: 12px; min-height: 12px; margin: -3px 0; }
 
-.workspaces .ws { color: $dim; font-size: 12px; padding: 0 4px; }
-.workspaces .ws.busy { color: $muted; }
-.workspaces .ws.active { color: $bright; }
-.workspaces .ws:hover { color: $hover; }
-
 .alert { color: $bright; border: 1px solid $border; border-radius: 4px; padding: 4px 8px; }
 .alert:hover { border-color: $hover; }
 .alert.security, .alert.ptt { color: $alert_fg; background: $alert_bg; border-color: $alert_bg; }
+
+.power { border-top: 1px solid $border; padding-top: 12px; }
+.power .action { color: $fg; font-size: 18px; padding: 4px 0; border-radius: 4px; }
+.power .action label { font-size: 18px; }
+.power .action:hover { color: $bright; background: $border; }
+.power .action.armed { color: $alert_fg; background: $alert_bg; }
+.power .confirm { color: $hover; font-size: 12px; }
 
 .tray menu { background: $bg; border: 1px solid $border; padding: 4px 0; }
 .tray menu menuitem { padding: 4px 12px; }
