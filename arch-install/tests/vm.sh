@@ -491,6 +491,7 @@ check_desktop() {
       grep -q ff0000 ~/.config/themes/current/niri.kdl &&
       niri validate &&
       test -f ~/.config/zed/themes/dotfiles.json &&
+      test "$(readlink -f ~/.config/gtk-4.0/gtk.css)" = "$HOME/.config/themes/vmtest/gtk.css" &&
       theme nosuch 2>/dev/null;
       r=$?;
       theme mono >/dev/null;
@@ -499,6 +500,10 @@ check_desktop() {
       test "$(readlink ~/.config/themes/current)" = mono &&
       pgrep -xo eww >/dev/null &&
       pgrep -x swaybg >/dev/null'
+  check "GTK 4 (Nautilus, file chooser) in the theme: gtk.css linked, libadwaita colors set" on_vm '
+      test "$(readlink -f ~/.config/gtk-4.0/gtk.css)" = "$HOME/.config/themes/mono/gtk.css" &&
+      grep -q -- "--window-bg-color: #121212" ~/.config/gtk-4.0/gtk.css &&
+      pacman -Q nautilus'
   check "monochrome theme: foot and fuzzel configs valid, GTK accent slate" on_vm '
       fuzzel --check-config &&
       foot --check-config &&
@@ -663,6 +668,9 @@ check_flatpak() {
   on_vm 'session; setsid -f flatpak run com.discordapp.Discord >/tmp/discord.log 2>&1' || true
   sleep 25
   check "Discord flatpak starts and stays up (sandboxed)" on_vm 'flatpak ps --columns=application | grep -qx com.discordapp.Discord'
+  # if it died: keep its output and the journal around it on the host (the VM's /tmp is a tmpfs)
+  on_vm 'flatpak ps --columns=application | grep -qx com.discordapp.Discord' \
+    || on_vm 'cat /tmp/discord.log; echo ---; journalctl -b --no-pager --since "-2min" | grep -iE "discord|flatpak|coredump|bwrap|zypak"' > "$VMDIR/discord-fail.log" 2>&1 || true
   check "Discord set up as a native Wayland client (flags + wayland socket)" on_vm '
       grep -qx -- "--ozone-platform=wayland" ~/.var/app/com.discordapp.Discord/config/discord-flags.conf &&
       flatpak override --system --show com.discordapp.Discord | grep -q "sockets=.*wayland"'

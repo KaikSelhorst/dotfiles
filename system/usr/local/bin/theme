@@ -3,10 +3,11 @@
 # A theme is a folder in ~/.config/themes (from ~/.dotfiles/home/.config/themes): one file per app,
 # included by that app's config through ~/.config/themes/current, a link to the active theme.
 # Applied at once: the panel (eww), mako, niri, fuzzel, wallpaper, GTK accent, Zed; swaylock at the next
-# lock. New windows only: foot and fish (already open terminals keep their colors).
+# lock. New windows only: foot and fish (already open terminals keep their colors), GTK 4 apps
+# (Nautilus, file chooser).
 set -eu
 dir="$HOME/.config/themes"
-need="eww.scss foot.ini fuzzel.ini mako niri.kdl fish.fish zed.json gtk-accent swaylock"
+need="eww.scss gtk.css foot.ini fuzzel.ini mako niri.kdl fish.fish zed.json gtk-accent swaylock"
 [ "$(id -u)" -ne 0 ] || { echo "run it as your user, not root" >&2; exit 1; }
 current=$(basename "$(readlink "$dir/current" 2>/dev/null)" 2>/dev/null || true)
 
@@ -29,6 +30,8 @@ mkdir -p "$HOME/.config/zed/themes"
 ln -sfn ../../themes/current/zed.json "$HOME/.config/zed/themes/dotfiles.json"
 mkdir -p "$HOME/.config/swaylock"
 ln -sfn ../themes/current/swaylock "$HOME/.config/swaylock/config"
+mkdir -p "$HOME/.config/gtk-4.0"
+ln -sfn ../themes/current/gtk.css "$HOME/.config/gtk-4.0/gtk.css"
 echo "theme: $name"
 
 # Reload what is running (nothing to do outside a session, e.g. from setup.sh)

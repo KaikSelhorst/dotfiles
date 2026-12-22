@@ -1,0 +1,49 @@
+/* mono: libadwaita (GTK 4) apps in the desktop's greys, 6 px corners: Nautilus, the file
+   chooser (portal), any GNOME app. ~/.config/gtk-4.0/gtk.css links here (`theme`); apps pick it
+   up when they start. libadwaita's named colors are CSS variables (libadwaita 1.6+). */
+:root {
+  /* the accent is an inversion, like the alerts: light grey on dark text */
+  --accent-bg-color: #d4d4d4;
+  --accent-fg-color: #121212;
+  --accent-color: #f5f5f5;
+
+  --window-bg-color: #121212;
+  --window-fg-color: #d4d4d4;
+  --view-bg-color: #121212;
+  --view-fg-color: #d4d4d4;
+
+  --headerbar-bg-color: #121212;
+  --headerbar-fg-color: #d4d4d4;
+  --headerbar-border-color: #2a2a2a;
+  --headerbar-backdrop-color: #121212;
+  --headerbar-shade-color: #2a2a2a;
+  --headerbar-darker-shade-color: #2a2a2a;
+
+  --sidebar-bg-color: #161616;
+  --sidebar-fg-color: #d4d4d4;
+  --sidebar-backdrop-color: #161616;
+  --sidebar-border-color: #2a2a2a;
+  --sidebar-shade-color: #2a2a2a;
+  --secondary-sidebar-bg-color: #141414;
+  --secondary-sidebar-fg-color: #d4d4d4;
+  --secondary-sidebar-backdrop-color: #141414;
+  --secondary-sidebar-border-color: #2a2a2a;
+  --secondary-sidebar-shade-color: #2a2a2a;
+
+  --card-bg-color: #1a1a1a;
+  --card-fg-color: #d4d4d4;
+  --card-shade-color: #2a2a2a;
+  --dialog-bg-color: #161616;
+  --dialog-fg-color: #d4d4d4;
+  --popover-bg-color: #1a1a1a;
+  --popover-fg-color: #d4d4d4;
+  --popover-shade-color: rgb(0 0 0 / 0.5);
+  --thumbnail-bg-color: #1a1a1a;
+  --thumbnail-fg-color: #d4d4d4;
+
+  --shade-color: rgb(0 0 0 / 0.36);
+  --scrollbar-outline-color: rgb(0 0 0 / 0.5);
+
+  /* corners: the same 6 px as niri's windows, the panel, fuzzel and mako */
+  --window-radius: 6px;
+}

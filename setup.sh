@@ -78,8 +78,8 @@ if [[ ! -f $outs ]]; then
 fi
 
 # Theme (`theme` command): ~/.config/themes/current links to the active one. A re-run keeps the
-# user's choice; mono when there is none yet (or it no longer exists). Zed and swaylock read it
-# through a link.
+# user's choice; mono when there is none yet (or it no longer exists). Zed, swaylock and GTK 4
+# read it through a link.
 cur="$HOME_DIR/.config/themes/current"
 if [[ ! -d $cur ]]; then ln -sfn mono "$cur"; chown -h "$uid:$gid" "$cur"; fi
 [[ -d $HOME_DIR/.config/zed/themes ]] || install -d -o "$uid" -g "$gid" -m 755 "$HOME_DIR/.config/zed/themes"
@@ -88,6 +88,10 @@ chown -h "$uid:$gid" "$HOME_DIR/.config/zed/themes/dotfiles.json"
 [[ -d $HOME_DIR/.config/swaylock ]] || install -d -o "$uid" -g "$gid" -m 755 "$HOME_DIR/.config/swaylock"
 ln -sfn ../themes/current/swaylock "$HOME_DIR/.config/swaylock/config"
 chown -h "$uid:$gid" "$HOME_DIR/.config/swaylock/config"
+# libadwaita (GTK 4) apps read ~/.config/gtk-4.0/gtk.css
+[[ -d $HOME_DIR/.config/gtk-4.0 ]] || install -d -o "$uid" -g "$gid" -m 755 "$HOME_DIR/.config/gtk-4.0"
+ln -sfn ../themes/current/gtk.css "$HOME_DIR/.config/gtk-4.0/gtk.css"
+chown -h "$uid:$gid" "$HOME_DIR/.config/gtk-4.0/gtk.css"
 
 # Native daemons (src/*.c): push-to-talk (ptt.service), the polkit agent (started by niri) and
 # the panel's status feed (panel-status, read by eww while the panel is open).
