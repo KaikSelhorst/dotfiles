@@ -49,7 +49,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel, `Mod+Space`
 | GPU | `mesa`, `vulkan-radeon`, `amdgpu` forced into the initramfs (early KMS) |
 | Firmware | only `linux-firmware-amd`, `-amdgpu`, `-realtek` (37 MiB instead of ~420 MiB) |
 | Initramfs | built once, default image only (no fallback) |
-| Session | niri, xwayland-satellite, gnome portal (+ gtk as a dependency), polkit. Admin password prompts (an app asking for root) open in fuzzel, in the theme's colors (`/usr/local/bin/polkit-agent`): Escape cancels, a wrong password asks again (3 tries) |
+| Session | niri, xwayland-satellite, gnome portal (+ gtk as a dependency), polkit. Admin password prompts (an app asking for root) open in fuzzel, in the theme's colors (`/usr/local/bin/polkit-agent`, native: built from `src/` by `setup.sh`): Escape cancels, a wrong password asks again (3 tries) |
 | Panel | No bar. `Mod+Space` (or `panel`) opens and closes a status panel in the bottom-right corner of the focused monitor ([eww](https://github.com/elkowar/eww), AUR, built from source at install): time and date (click it: calendar); volume (slider, icon mutes, the gear opens the audio mixer, `wiremix` in a floating window in the middle of the screen: output device, per-app volume, mic; `q` or the gear again closes); tray (Discord...); a row with lock, suspend, log out (niri asks to confirm), reboot and power off (these two need a second click). Shown only when they matter: `upd N` / `sec N` (click upgrades) and *push-to-talk paused* (click resumes). It refreshes once a second only while open. eww starts hidden with the session and keeps the tray alive, so apps started later still get their icon. Config in `~/.config/eww/` |
 | Home | only `Documents` and `Downloads`: the other XDG dirs (Desktop, Pictures, Music, Videos, Templates, Public, Projects) are disabled in `~/.config/user-dirs.dirs`; screenshots in `~/Documents/Screenshots`; the repo copy in `~/.dotfiles` |
 | Monitors | `monitors` lists the outputs (current and best mode); `monitors --apply` writes `~/.config/niri/outputs.kdl` with each one at its native resolution and highest refresh rate (niri alone takes the "preferred" mode, often 60 Hz on 144 Hz monitors), `--vrr` adds variable refresh rate. Machine-specific file, included by niri's config, never overwritten by `setup.sh`. Run it once on the real PC and after swapping monitors |
@@ -241,8 +241,9 @@ while an X11 window is focused. This install does push-to-talk **in PipeWire, fo
 **If the button does nothing** (some mice report the first side button differently):
 
 ```bash
-sudo python -m evdev.evtest          # pick the mouse, press the side button, note the code
+sudo libinput debug-events          # press the side button: shows e.g. "BTN_EXTRA (276)"
 systemctl --user edit ptt            # add:  [Service]  Environment=PTT_KEY=BTN_EXTRA  (your code)
+                                     # names: BTN_SIDE/EXTRA/FORWARD/BACK/MIDDLE/TASK, or the number
                                      # or another app list: Environment=PTT_APPS=discord,vesktop,teamspeak
 systemctl --user restart ptt
 journalctl --user -u ptt -b          # shows "watching <mouse>" and the key in use
@@ -251,7 +252,7 @@ journalctl --user -u ptt -b          # shows "watching <mouse>" and the key in u
 Gaming mice with macro keys sometimes expose the side buttons on a device flagged as a
 keyboard, which the udev rule deliberately skips. If `journalctl` shows no "watching" line for
 your mouse, that is the case: grant access to that one device only (find its name with
-`sudo python -m evdev.evtest`):
+`sudo libinput list-devices`):
 
 ```bash
 echo 'SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="<device name>", TAG+="uaccess"' \

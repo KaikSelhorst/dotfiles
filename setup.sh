@@ -89,14 +89,27 @@ chown -h "$uid:$gid" "$HOME_DIR/.config/zed/themes/dotfiles.json"
 ln -sfn ../themes/current/swaylock "$HOME_DIR/.config/swaylock/config"
 chown -h "$uid:$gid" "$HOME_DIR/.config/swaylock/config"
 
+# Native daemons (src/*.c): push-to-talk (ptt.service) and the polkit agent (started by niri).
+# C instead of Python: ~2-4 MB each instead of ~25-30 MB, and no wakeups when idle. Built inside
+# the target system (gcc + pkgconf from base-devel; headers come with pipewire, polkit, glib2),
+# so a re-run rebuilds them from the repo.
+log "Building src/ -> /usr/local/bin"
+build="$ROOT/var/tmp/dotfiles-src"
+rm -rf "$build"
+cp -r "$DOTFILES/src" "$build"
+in_root "command -v gcc >/dev/null && command -v pkg-config >/dev/null" \
+  || die "gcc/pkg-config missing: pacman -S base-devel"
+cflags="-O2 -pipe -Wall -Wextra -Wno-unused-parameter -fstack-protector-strong -D_FORTIFY_SOURCE=3"
+in_root "cd /var/tmp/dotfiles-src
+  gcc $cflags -o ptt-daemon ptt-daemon.c \$(pkg-config --cflags --libs libpipewire-0.3)
+  gcc $cflags -o polkit-agent polkit-agent.c \$(pkg-config --cflags --libs polkit-agent-1 gio-unix-2.0)
+  install -m 755 ptt-daemon polkit-agent /usr/local/bin/"
+rm -rf "$build"
+
 log "Checking"
 in_root "nft -c -f /etc/nftables.conf"
 in_root "visudo -c >/dev/null"
-in_root "python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' /usr/local/bin/ptt-daemon"
 in_root "sudo -u '$TARGET_USER' niri validate -c '$home_rel/.config/niri/config.kdl'"
-in_root "python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read())' /usr/local/bin/polkit-agent"
-in_root "python3 -c 'import gi; gi.require_version(\"PolkitAgent\", \"1.0\"); from gi.repository import PolkitAgent'" \
-  || die "polkit agent cannot load (niri config starts it): pacman -S python-gobject polkit"
 
 log "Applying"
 in_root "dconf update"

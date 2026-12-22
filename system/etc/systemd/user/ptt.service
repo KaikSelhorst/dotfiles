@@ -4,11 +4,12 @@ After=pipewire.socket
 
 [Service]
 # First mouse side button. Other buttons: BTN_EXTRA, BTN_FORWARD, BTN_BACK, BTN_MIDDLE...
-# Find yours with: sudo python -m evdev.evtest
+# Find yours with: sudo libinput debug-events (names above, or the numeric code)
 Environment=PTT_KEY=BTN_SIDE
 # Apps whose mic goes through push-to-talk (matched in the app/binary name, comma-separated)
 Environment=PTT_APPS=discord,vesktop
-ExecStart=/usr/bin/python3 /usr/local/bin/ptt-daemon
+# native (src/ptt-daemon.c, built by setup.sh)
+ExecStart=/usr/local/bin/ptt-daemon
 Restart=on-failure
 RestartSec=2
 

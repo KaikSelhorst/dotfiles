@@ -530,7 +530,7 @@ check_desktop() {
   # with an agent for niri's session, an interactive check waits for the password (timeout 124);
   # without one polkit answers at once "no agent is available" (rc 2)
   check "polkit agent (fuzzel) registered for the niri session" on_vm '
-      pgrep -f /usr/local/bin/polkit-agent &&
+      pgrep -x polkit-agent &&
       journalctl --user -b -t polkit-agent --no-pager | grep -q "registered for session"'
   if [[ $VM_GPU == gl ]]; then
     # the prompt is a fuzzel window: it needs niri to have a monitor. polkit cancels the request
@@ -782,6 +782,13 @@ check_install_tuning() {
       test "$(systemctl --user show session.slice -p CPUWeight --value)" = 500 &&
       test "$(systemctl --user show session.slice -p IOWeight --value)" = 500 &&
       grep -q app.slice /proc/$(pgrep -xo eww)/cgroup'
+  check "native daemons (src/): ptt-daemon and polkit-agent are ELF, under 8 MB RSS each, no pw-dump, no python-evdev" on_vm '
+      for b in ptt-daemon polkit-agent; do
+        test "$(head -c4 /usr/local/bin/$b | od -An -c | tr -d " ")" = "177ELF" || exit 1
+        p=$(pgrep -xo "$b") || exit 1
+        r=$(awk "/^VmRSS:/{print \$2}" /proc/$p/status); echo "$b ${r} kB"; test "$r" -lt 8192 || exit 1
+      done
+      ! pgrep -x pw-dump && ! pacman -Q python-evdev'
   check "makepkg builds with every core (MAKEFLAGS -j\$(nproc))" on_vm 'test "$(bash -c "source /etc/makepkg.conf; for f in /etc/makepkg.conf.d/*.conf; do source \$f; done; echo \$MAKEFLAGS")" = "-j$(nproc)"'
   check "makepkg: no debug packages (!debug), no *-debug installed" on_vm '
       test -z "$(pacman -Qq | grep -- "-debug$")" &&

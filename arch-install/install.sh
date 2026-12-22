@@ -82,8 +82,6 @@ PACKAGES=(
   # containers: Docker Engine + compose and buildx plugins (docker.socket: the daemon starts on
   # the first docker command; the user is in the docker group)
   docker docker-compose docker-buildx
-  # push-to-talk daemon reads the mouse through evdev
-  python-evdev
   # dconf holds the system-wide dark theme default; gnome-themes-extra ships Adwaita-dark for
   # GTK 3 (also what Qt's gtk3 platform theme, i.e. Ladybird, follows). No bar: the status panel
   # (Mod+Space) is eww, from the AUR (install_aur_apps)
@@ -93,9 +91,9 @@ PACKAGES=(
   # Ladybird (AUR, Qt 6): native Wayland for Qt + media codecs for video/audio
   qt6-wayland ffmpeg
   # desktop plumbing: notifications (D-Bus activated), clipboard from the terminal (wl-copy /
-  # wl-paste) and its history (cliphist: `clipboard`, Mod+Alt+V); python-gobject for the polkit
-  # agent (/usr/local/bin/polkit-agent: admin password prompts in fuzzel, from the dotfiles)
-  mako wl-clipboard cliphist python-gobject
+  # wl-paste) and its history (cliphist: `clipboard`, Mod+Alt+V); the polkit agent
+  # (admin password prompts in fuzzel) is native, built by setup.sh from the dotfiles' src/
+  mako wl-clipboard cliphist
   # keyring (Secret Service: apps keep logins/tokens encrypted, unlocked by the login password)
   # + SSH agent (gcr-ssh-agent); wallpaper (niri draws no background)
   gnome-keyring swaybg
