@@ -42,7 +42,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel, `Mod+Space`
 
 | Area | Choice |
 |---|---|
-| Boot | UEFI, GPT, **GRUB** (on the ESP, mounted at `/efi`; also at the removable fallback path), `linux` kernel in `/boot` **inside the root snapshots**; boot menu lists the snapshots (grub-btrfs) |
+| Boot | UEFI, GPT, **GRUB** (on the ESP, mounted at `/efi`; also at the removable fallback path), `linux` kernel in `/boot` **inside the root snapshots**; boot menu lists the snapshots (grub-btrfs). The menu is hidden (boots after 1 s): **press Esc repeatedly right after power-on** (or F4) to show it |
 | Disk | 1 GiB ESP (FAT32, `/efi`) + **btrfs** root (`noatime,compress=zstd:1,discard=async`), subvolumes `@` `/`, `@home`, `@log` `/var/log`, `@pkg` (pacman cache), `@flatpak` `/var/lib/flatpak`, `@docker` `/var/lib/docker`, `@containerd` `/var/lib/containerd`, `@snapshots`, plus `~/.cache` as its own subvolume (out of the home snapshots); TRIM by btrfs as it frees blocks (`discard=async`, no `fstrim.timer`), monthly `btrfs scrub` (checks every block's checksum). Snapshots: see below |
 | Memory | zram (½ of RAM, zstd), zswap off, ArchWiki sysctl tuning; no disk swap; `systemd-oomd` kills a runaway app before the desktop freezes (never niri) |
 | CPU | `amd-ucode` (embedded in the initramfs), `amd_pstate=active`, `nowatchdog` + `sp5100_tco` blacklisted |
@@ -52,7 +52,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel, `Mod+Space`
 | Session | niri, xwayland-satellite, gnome portal (+ gtk as a dependency), polkit. Admin password prompts (an app asking for root) open in fuzzel, in the theme's colors (`/usr/local/bin/polkit-agent`, native: built from `src/` by `setup.sh`): Escape cancels, a wrong password asks again (3 tries) |
 | Panel | No bar. `Mod+Space` (or `panel`) opens and closes a status panel in the bottom-right corner of the focused monitor ([eww](https://github.com/elkowar/eww), AUR, built from source at install): time and date (click it: calendar); volume (slider, icon mutes, the gear opens the audio mixer, `wiremix` in a floating window in the middle of the screen: output device, per-app volume, mic; `q` or the gear again closes); tray (Discord...); a row with lock, suspend, log out (niri asks to confirm), reboot and power off (these two need a second click). Shown only when they matter: `upd N` / `sec N` (click upgrades) and *push-to-talk paused* (click resumes). Its values change the moment the volume, the update count or push-to-talk changes (`panel-status`, event driven: nothing runs while nothing changes). eww starts hidden with the session and keeps the tray alive, so apps started later still get their icon. Config in `~/.config/eww/` |
 | Home | only `Documents` and `Downloads`: the other XDG dirs (Desktop, Pictures, Music, Videos, Templates, Public, Projects) are disabled in `~/.config/user-dirs.dirs`; screenshots in `~/Documents/Screenshots`; the repo copy in `~/.dotfiles` |
-| Monitors | `monitors` lists the outputs (current and best mode); `monitors --apply` writes `~/.config/niri/outputs.kdl` with each one at its native resolution and highest refresh rate (niri alone takes the "preferred" mode, often 60 Hz on 144 Hz monitors), `--vrr` adds variable refresh rate. Machine-specific file, included by niri's config, never overwritten by `setup.sh`. Run it once on the real PC and after swapping monitors |
+| Monitors | `monitors` lists the outputs (current and best mode); `monitors --apply` writes `~/.config/niri/outputs.kdl` with each one at its native resolution and highest refresh rate (niri alone takes the "preferred" mode, often 60 Hz on 144 Hz monitors), plus variable refresh rate (FreeSync) where the monitor supports it, always on (`--no-vrr` leaves it off, if the monitor flickers with it: brightness pumping in dark scenes or on an idle desktop). Machine-specific file, included by niri's config, never overwritten by `setup.sh`. Run it once on the real PC and after swapping monitors |
 | Theme | `theme` lists the themes, `theme <name>` switches: the panel, mako, niri's focus ring, fuzzel, wallpaper, GTK accent and Zed at once, the lock screen at the next lock; foot and fish in new windows. A theme is a folder in `home/.config/themes/` with one file per app (see `themes/mono/README`); each app's config includes `~/.config/themes/current/…`, a link to the active one, so the configs stay complete files. Default **mono**: greys from `#121212` to `#f5f5f5`, no accent color, GTK accent `slate`, alerts by inversion, its own wallpaper and Zed theme. The terminal keeps its 16 ANSI colors. The launcher hides apps pulled in as dependencies (`~/.local/share/applications`). Dark by default: GTK 3 `Adwaita-dark`, `color-scheme=prefer-dark` for GTK 4 and portal-aware apps (browsers, Electron), Qt via the gtk3 platform theme. Cursor: **macOS** style ([apple_cursor](https://github.com/ful1e5/apple_cursor), GPL-3.0, pinned release + sha256 in `install.sh`), size 24, set in niri's `cursor {}` (exported to apps), dconf and `~/.local/share/icons/default`. Back to light: `gsettings set org.gnome.desktop.interface color-scheme default` |
 | Browser | **Ladybird** (`ladybird-bin` from the AUR: the official signed build, alpha), default browser; `qt6-wayland`, `ffmpeg` for video |
 | Keyring | `gnome-keyring` as the Secret Service: apps (Discord, browsers, `git credential libsecret`) keep logins encrypted; the tty login unlocks it with your password (PAM), `passwd` keeps both in step. SSH agent from gcr (`SSH_AUTH_SOCK`): `ssh-add` once per session |
@@ -102,7 +102,7 @@ snapshots, so a snapshot is always a matching kernel + modules + system.
 
 1. `sudo snapper -c root list`: the `pre` snapshot of the bad `pacman` transaction is N.
 2. If the system still boots: `rollback-root N`, then reboot.
-3. If it does not boot: in the GRUB menu open *Arch Linux snapshots*, pick snapshot N and
+3. If it does not boot: in the GRUB menu (hidden: press Esc right after power-on) open *Arch Linux snapshots*, pick snapshot N and
    boot it (read-only with a throwaway overlay). Check that it works, then run
    `rollback-root N` there and reboot. (In that mode `systemd-remount-fs` shows as failed and
    the system as *degraded*: expected, the overlay root cannot take btrfs mount options.)
@@ -164,7 +164,7 @@ Scripts with `#!/bin/bash` keep running with bash. To switch back: `chsh -s /bin
 Not testable in the VM. What the script guarantees: current kernel and mesa from the
 repositories, `linux-firmware-amdgpu` and `amdgpu` in the initramfs.
 
-**If the screen goes black on first boot:** in the GRUB menu, choose
+**If the screen goes black on first boot:** in the GRUB menu (press Esc right after power-on), choose
 *Arch Linux (recovery: nomodeset)*. That entry boots without a video driver and always gives
 you a tty. Then check `journalctl -b -1 -k | grep -i amdgpu`.
 
@@ -186,7 +186,7 @@ you a tty. Then check `journalctl -b -1 -k | grep -i amdgpu`.
   even with root locked (`SYSTEMD_SULOGIN_FORCE=1`). This costs no security because the disk
   is not encrypted.
 - **An update broke the boot:** pick an earlier snapshot in the GRUB menu (*Arch Linux
-  snapshots*), then `rollback-root N` (see Snapshots).
+  snapshots*; Esc at power-on shows the menu), then `rollback-root N` (see Snapshots).
 - **GRUB itself is broken:** USB stick → `mount -o subvol=@ /dev/nvme0n1p2 /mnt &&
   mount /dev/nvme0n1p1 /mnt/efi && arch-chroot /mnt grub-update`.
 - **Boot menu:** regenerate with `grub-update` (not `grub-mkconfig -o /boot/grub/...`: GRUB's

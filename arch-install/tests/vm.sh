@@ -523,6 +523,9 @@ check_desktop() {
       cp ~/.config/niri/outputs.kdl /tmp/outputs.kdl;
       monitors | grep -q "best" &&
       monitors --apply >/dev/null &&
+      monitors --apply --no-vrr >/dev/null &&
+      ! grep -q variable-refresh-rate ~/.config/niri/outputs.kdl &&
+      monitors --apply >/dev/null &&
       grep -qE "^output \"[^\"]+\" \{" ~/.config/niri/outputs.kdl &&
       grep -qE "mode \"[0-9]+x[0-9]+@[0-9.]+\"" ~/.config/niri/outputs.kdl &&
       niri validate;
@@ -778,6 +781,10 @@ check_install_tuning() {
   check "lean firmware (no linux-firmware meta)" on_vm '! pacman -Q linux-firmware && pacman -Q linux-firmware-amdgpu'
   check "nowatchdog on cmdline" on_vm 'grep -q nowatchdog /proc/cmdline'
   check "sp5100_tco blacklisted" on_vm 'test -f /etc/modprobe.d/blacklist-watchdog.conf'
+  check "GRUB menu hidden, 1 s timeout, in the generated config too" on_vm '
+      grep -qx GRUB_TIMEOUT=1 /etc/default/grub &&
+      grep -qx GRUB_TIMEOUT_STYLE=hidden /etc/default/grub &&
+      S grep -q "set timeout_style=hidden" /efi/grub/grub.cfg'
   check "GRUB on the ESP (+ removable path), reinstalled on grub upgrades" on_vm '
       S test -f /efi/EFI/GRUB/grubx64.efi &&
       S test -f /efi/EFI/BOOT/BOOTX64.EFI &&

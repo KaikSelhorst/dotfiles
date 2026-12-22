@@ -488,13 +488,17 @@ configure_boot() {
   local grub_default=/mnt/etc/default/grub cmdline="zswap.enabled=0"
   if (( TEST_MODE )); then cmdline+=" console=tty0 console=ttyS0,115200"; fi
   # GRUB_DEFAULT=saved: grub-reboot (one-shot entry) works; the default stays the first entry.
+  # Hidden menu, 1 s: boots straight away; Esc (or F4) during that second shows it (snapshots,
+  # recovery).
   # Microcode is already embedded in the initramfs (mkinitcpio "microcode" hook): no second copy.
   patch_file "$grub_default" \
     -e 's|^GRUB_DEFAULT=.*|GRUB_DEFAULT=saved|' \
-    -e 's|^GRUB_TIMEOUT=.*|GRUB_TIMEOUT=3|' \
+    -e 's|^GRUB_TIMEOUT=.*|GRUB_TIMEOUT=1|' \
+    -e 's|^GRUB_TIMEOUT_STYLE=.*|GRUB_TIMEOUT_STYLE=hidden|' \
     -e "s|^GRUB_CMDLINE_LINUX_DEFAULT=.*|GRUB_CMDLINE_LINUX_DEFAULT=\"amd_pstate=active nowatchdog quiet loglevel=3\"|" \
     -e "s|^GRUB_CMDLINE_LINUX=.*|GRUB_CMDLINE_LINUX=\"$cmdline\"|"
   require "$grub_default" '^GRUB_DEFAULT=saved'
+  require "$grub_default" '^GRUB_TIMEOUT_STYLE=hidden'
   require "$grub_default" '^GRUB_CMDLINE_LINUX="zswap'
   echo 'GRUB_EARLY_INITRD_LINUX_STOCK=""' >> "$grub_default"
   # grub-btrfs: GRUB's directory (grub.cfg, grubenv) is on the ESP, not the default /boot/grub
