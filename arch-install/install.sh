@@ -28,9 +28,11 @@ ESP_SIZE="1G"
 # and the snapshots themselves live outside it, so restoring / never rewinds them.
 # discard=async: btrfs TRIMs freed blocks in batches as it goes (no weekly fstrim.timer needed)
 BTRFS_OPTS="noatime,compress=zstd:1,discard=async"
-# @flatpak: the daily Flatpak updates would otherwise pile up inside every root snapshot.
+# @flatpak, @docker, @containerd: Flatpak updates and container images would otherwise pile up
+# inside every root snapshot (and a rollback would rewind them). Docker 29 keeps images in
+# containerd's store, hence both.
 SUBVOLS=("@home:/home" "@log:/var/log" "@pkg:/var/cache/pacman/pkg" "@flatpak:/var/lib/flatpak"
-         "@snapshots:/.snapshots")
+         "@docker:/var/lib/docker" "@containerd:/var/lib/containerd" "@snapshots:/.snapshots")
 SSH_PUBKEY="${SSH_PUBKEY:-}"
 
 PACKAGES=(
@@ -77,6 +79,9 @@ PACKAGES=(
   fish fzf zoxide eza bat
   # runtime version manager (node, python, go, ... per project or global)
   mise
+  # containers: Docker Engine + compose and buildx plugins (docker.socket: the daemon starts on
+  # the first docker command; the user is in the docker group)
+  docker docker-compose docker-buildx
   # push-to-talk daemon reads the mouse through evdev
   python-evdev
   # dconf holds the system-wide dark theme default; gnome-themes-extra ships Adwaita-dark for
@@ -506,7 +511,7 @@ configure_boot() {
 
 create_user() {
   log "User $INSTALL_USER"
-  chroot_run "useradd -m -G wheel -s /usr/bin/fish $INSTALL_USER"
+  chroot_run "useradd -m -G wheel,docker -s /usr/bin/fish $INSTALL_USER"
   # ~/.cache churns all day (browser, Discord, build caches): its own subvolume keeps it out of
   # the hourly home snapshots
   btrfs subvolume create "/mnt/home/$INSTALL_USER/.cache"
@@ -646,7 +651,8 @@ enable_services() {
   log "Services"
   local services=(NetworkManager systemd-timesyncd paccache.timer nftables
             systemd-oomd reflector.timer systemd-resolved flatpak-update.timer
-            snapper-timeline.timer snapper-cleanup.timer btrfs-scrub@-.timer grub-btrfsd)
+            snapper-timeline.timer snapper-cleanup.timer btrfs-scrub@-.timer grub-btrfsd
+            docker.socket)
   if [[ -n $SSH_PUBKEY ]]; then services+=(sshd); fi
   chroot_run "systemctl enable ${services[*]}"
   # GNOME file indexer (comes with nautilus from the gnome portal): never run it

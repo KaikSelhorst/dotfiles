@@ -43,7 +43,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel, `Mod+Space`
 | Area | Choice |
 |---|---|
 | Boot | UEFI, GPT, **GRUB** (on the ESP, mounted at `/efi`; also at the removable fallback path), `linux` kernel in `/boot` **inside the root snapshots**; boot menu lists the snapshots (grub-btrfs) |
-| Disk | 1 GiB ESP (FAT32, `/efi`) + **btrfs** root (`noatime,compress=zstd:1,discard=async`), subvolumes `@` `/`, `@home`, `@log` `/var/log`, `@pkg` (pacman cache), `@flatpak` `/var/lib/flatpak`, `@snapshots`, plus `~/.cache` as its own subvolume (out of the home snapshots); TRIM by btrfs as it frees blocks (`discard=async`, no `fstrim.timer`), monthly `btrfs scrub` (checks every block's checksum). Snapshots: see below |
+| Disk | 1 GiB ESP (FAT32, `/efi`) + **btrfs** root (`noatime,compress=zstd:1,discard=async`), subvolumes `@` `/`, `@home`, `@log` `/var/log`, `@pkg` (pacman cache), `@flatpak` `/var/lib/flatpak`, `@docker` `/var/lib/docker`, `@containerd` `/var/lib/containerd`, `@snapshots`, plus `~/.cache` as its own subvolume (out of the home snapshots); TRIM by btrfs as it frees blocks (`discard=async`, no `fstrim.timer`), monthly `btrfs scrub` (checks every block's checksum). Snapshots: see below |
 | Memory | zram (½ of RAM, zstd), zswap off, ArchWiki sysctl tuning; no disk swap; `systemd-oomd` kills a runaway app before the desktop freezes (never niri) |
 | CPU | `amd-ucode` (embedded in the initramfs), `amd_pstate=active`, `nowatchdog` + `sp5100_tco` blacklisted |
 | GPU | `mesa`, `vulkan-radeon`, `amdgpu` forced into the initramfs (early KMS) |
@@ -66,6 +66,7 @@ Basic shortcuts (niri default config): `Mod+T` foot, `Mod+D` fuzzel, `Mod+Space`
 | Claude Code | official native installer (`~/.local/bin/claude`, self-updating); config in `~/.ai/claude` (`CLAUDE_CONFIG_DIR`, set for fish, bash and the niri session) with `model: opus`, dark theme, fullscreen TUI. Log in on the first `claude` run |
 | Shell | `fish` (login shell), minimal monochrome prompt `~/p/dotfiles main ›` (exit code only on failure) and grey syntax colors (errors underlined), `fzf`, `zoxide`, `eza`, `bat` |
 | Runtimes | `mise`, activated in fish (no runtime preinstalled) |
+| Containers | **Docker** (`docker`, `docker compose`, `docker buildx`), no sudo: the user is in the `docker` group (root-equivalent, as usual for Docker). `docker.socket` starts the daemon on the first `docker` command, so containers with `restart: always` come back only after one; `sudo systemctl enable docker` starts it at boot. Images and volumes live in their own subvolumes (`@docker`, `@containerd`), out of the root snapshots. Firewall: containers reach the internet; ports published with `-p` answer on the machine itself (`localhost`) but stay closed to the network until you allow them (see Security) |
 | Editor | `zed` (official package, `zeditor`; started without `DISPLAY` by `/usr/local/bin/zeditor`, so it stays a pure Wayland client and does not wake Xwayland, ~65 MB; its terminal gets `DISPLAY` back): Maple Mono NF in the editor, UI and terminal, theme "Dotfiles" (the current theme's `zed.json`), telemetry off, auto-update off (pacman updates it). Config in `~/.config/zed/settings.json` |
 | Priority | the desktop (niri, PipeWire, WirePlumber in `session.slice`) has 5x the CPU and IO weight of the apps (`app.slice`, where niri starts everything): no stutter in the cursor or audio during a build; weights only matter under contention. PipeWire's audio thread is already real-time through rtkit. `makepkg` builds with every core (`/etc/makepkg.conf.d/jobs.conf`) and makes no `*-debug` packages (`options.conf`) |
 | Maintenance | `pacman-contrib` + `paccache.timer` (keeps 3 versions in the cache), `grub-update` after every `grub` upgrade (pacman hook), `reflector.timer` (refreshes the Brazilian mirrorlist weekly, `/etc/xdg/reflector/reflector.conf`) |
@@ -134,7 +135,10 @@ Scripts with `#!/bin/bash` keep running with bash. To switch back: `chsh -s /bin
 - **Firewall (nftables):** drops every inbound connection the machine did not start.
   Outbound is unrestricted. To open a port (e.g. a dev server), edit `/etc/nftables.conf`,
   add `tcp dport <port> accept` to the `input` chain and run
-  `sudo systemctl restart nftables`. Show rules: `sudo nft list ruleset`.
+  `sudo systemctl restart nftables`. Show rules: `sudo nft list ruleset`. Docker containers may
+  go out (the `forward` chain lets their bridges through); a port published with `-p` is reachable
+  from the network only after `oifname "docker0" tcp dport <container port> accept` (or `br-*`
+  for compose networks) is added to the `forward` chain.
   (The service shows as `inactive` after loading the rules; that is normal.)
 - **sysctl** (`/etc/sysctl.d/90-hardening.conf`): kernel pointers hidden, `kexec` disabled,
   ICMP redirects ignored.

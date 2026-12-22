@@ -693,6 +693,39 @@ check_updates_notifier() {
       test "$(systemctl --user show -P Result sys-updates.service)" = success'
 }
 
+# Docker: no sudo, own subvolumes, containers reach the internet through the firewall
+check_docker() {
+  check "docker + compose + buildx installed, docker.socket enabled, user in docker group" on_vm '
+      pacman -Q docker docker-compose docker-buildx &&
+      systemctl is-enabled -q docker.socket &&
+      id -nG | grep -qw docker'
+  check "/var/lib/docker and /var/lib/containerd are their own subvolumes (out of snapshots)" on_vm '
+      findmnt -no OPTIONS /var/lib/docker | grep -q "subvol=/@docker" &&
+      findmnt -no OPTIONS /var/lib/containerd | grep -q "subvol=/@containerd" &&
+      grep -q "subvol=/\?@docker" /etc/fstab'
+  check "docker runs a container without sudo (socket-activated daemon)" on_vm '
+      timeout 180 docker run --rm hello-world | grep -q "Hello from Docker"'
+  check "container reaches the internet through the firewall (forward chain)" on_vm '
+      timeout 180 docker run --rm alpine wget -q -O /dev/null https://archlinux.org'
+  check "compose network (br-*) goes out too" on_vm '
+      d=$(mktemp -d) &&
+      printf "services:\n  t:\n    image: alpine\n    command: wget -q -O /dev/null https://archlinux.org\n" > $d/compose.yaml &&
+      timeout 180 docker compose -f $d/compose.yaml run --rm t;
+      r=$?;
+      docker compose -f $d/compose.yaml down >/dev/null 2>&1;
+      rm -rf $d;
+      exit $r'
+  check "published port answers on localhost, forward chain still drops by default" on_vm '
+      docker run -d --rm --name vmweb -p 8088:80 alpine sh -c "echo ok > /i; httpd -f -h / -p 80" >/dev/null &&
+      sleep 2 &&
+      curl -fsS --max-time 5 http://127.0.0.1:8088/i | grep -qx ok;
+      r=$?;
+      docker rm -f vmweb >/dev/null 2>&1;
+      test $r -eq 0 &&
+      S nft list chain inet filter forward | grep -q "policy drop"'
+  check "docker images removed after the test" on_vm 'docker image prune -af >/dev/null && docker system df'
+}
+
 # paru + Ladybird
 check_aur() {
   check "paru installed" on_vm 'paru --version'
@@ -961,6 +994,7 @@ cmd_validate() { # boots the installed disk and checks the definition of done
   check_desktop
   check_flatpak
   check_updates_notifier
+  check_docker
   check_aur
   check_maintenance
   check_install_tuning
@@ -997,6 +1031,7 @@ cmd_quick() {
   check_desktop
   check_flatpak
   check_updates_notifier
+  check_docker
   check_aur
   check_maintenance
   check_install_tuning
