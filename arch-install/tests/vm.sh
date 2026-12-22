@@ -450,13 +450,25 @@ check_desktop() {
   else
     log "SKIP  Mod+Space opens/closes the panel: VM_GPU=none, niri has no monitor"
   fi
-  check "panel-status: volume, paused push-to-talk" on_vm '
+  # event driven: a line at once, then one only when something changes (idle: none)
+  check "panel-status: a line at once, then only on changes (volume, pause flag), valid JSON" on_vm '
       session;
-      : > "$XDG_RUNTIME_DIR/ptt-off";
-      j=$(panel-status);
+      v=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ | cut -d" " -f2);
       rm -f "$XDG_RUNTIME_DIR/ptt-off";
-      printf "%s" "$j" | python3 -c "import json,sys;d=json.load(sys.stdin);assert d[\"ptt_off\"] is True and 0<=d[\"vol\"]<=150" &&
-      panel-status | python3 -c "import json,sys;assert json.load(sys.stdin)[\"ptt_off\"] is False"'
+      panel-status > /tmp/ps.out & p=$!;
+      sleep 2; n0=$(wc -l < /tmp/ps.out);
+      sleep 3; n1=$(wc -l < /tmp/ps.out);
+      wpctl set-volume @DEFAULT_AUDIO_SINK@ 0.25; sleep 1;
+      : > "$XDG_RUNTIME_DIR/ptt-off"; sleep 1;
+      rm -f "$XDG_RUNTIME_DIR/ptt-off"; sleep 1;
+      wpctl set-volume @DEFAULT_AUDIO_SINK@ "$v"; sleep 1;
+      kill $p;
+      test "$n0" -ge 1 && test "$n0" = "$n1" &&
+      grep -q "\"vol\": 25," /tmp/ps.out &&
+      grep -q "\"ptt_off\": true" /tmp/ps.out &&
+      tail -n1 /tmp/ps.out | grep -q "\"ptt_off\": false" &&
+      python3 -c "import json,sys;[json.loads(l) for l in open(sys.argv[1])]" /tmp/ps.out'
+  check "panel-status: no process left once the panel is closed" on_vm 'session; panel open; sleep 2; pgrep -x panel-status >/dev/null && panel close && sleep 2 && ! pgrep -x panel-status'
   check "panel: calendar under the date, power row (lock, suspend, log out; reboot/power off armed by a first click)" on_vm '
       y=~/.config/eww/eww.yuck;
       grep -q ":reveal calendar" $y &&
@@ -680,7 +692,7 @@ check_updates_notifier() {
   check "panel shows the cached count (upd/sec), click -> sys-upgrade" on_vm '
       cp ~/.cache/sys-updates.json /tmp/su.json &&
       printf "%s\n" "{\"text\": \"upd 3 sec 1\", \"class\": \"security\", \"tooltip\": \"x\"}" > ~/.cache/sys-updates.json &&
-      panel-status | python3 -c "import json,sys;u=json.load(sys.stdin)[\"upd\"];assert u[\"text\"]==\"upd 3 sec 1\" and u[\"class\"]==\"security\"";
+      timeout 3 panel-status | head -n1 | python3 -c "import json,sys;u=json.load(sys.stdin)[\"upd\"];assert u[\"text\"]==\"upd 3 sec 1\" and u[\"class\"]==\"security\"";
       r=$?;
       cp /tmp/su.json ~/.cache/sys-updates.json;
       test $r -eq 0 &&

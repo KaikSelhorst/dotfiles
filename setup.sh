@@ -89,7 +89,8 @@ chown -h "$uid:$gid" "$HOME_DIR/.config/zed/themes/dotfiles.json"
 ln -sfn ../themes/current/swaylock "$HOME_DIR/.config/swaylock/config"
 chown -h "$uid:$gid" "$HOME_DIR/.config/swaylock/config"
 
-# Native daemons (src/*.c): push-to-talk (ptt.service) and the polkit agent (started by niri).
+# Native daemons (src/*.c): push-to-talk (ptt.service), the polkit agent (started by niri) and
+# the panel's status feed (panel-status, read by eww while the panel is open).
 # C instead of Python: ~2-4 MB each instead of ~25-30 MB, and no wakeups when idle. Built inside
 # the target system (gcc + pkgconf from base-devel; headers come with pipewire, polkit, glib2),
 # so a re-run rebuilds them from the repo.
@@ -103,7 +104,8 @@ cflags="-O2 -pipe -Wall -Wextra -Wno-unused-parameter -fstack-protector-strong -
 in_root "cd /var/tmp/dotfiles-src
   gcc $cflags -o ptt-daemon ptt-daemon.c \$(pkg-config --cflags --libs libpipewire-0.3)
   gcc $cflags -o polkit-agent polkit-agent.c \$(pkg-config --cflags --libs polkit-agent-1 gio-unix-2.0)
-  install -m 755 ptt-daemon polkit-agent /usr/local/bin/"
+  gcc $cflags -o panel-status panel-status.c \$(pkg-config --cflags --libs libpulse)
+  install -m 755 ptt-daemon polkit-agent panel-status /usr/local/bin/"
 rm -rf "$build"
 
 log "Checking"

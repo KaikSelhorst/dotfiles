@@ -1,23 +1,23 @@
 #!/bin/sh
 # sys-updates: pending updates and security fixes as JSON ({"text", "class", "tooltip"}; empty
 # text = nothing pending), printed and kept in ~/.cache/sys-updates.json for the panel (Mod+Space).
-# Run hourly by sys-updates.timer and by sys-upgrade at its end. With --notify (the timer), a
+# Run hourly by sys-updates.timer and by sys-upgrade at its end. Flatpaks are not counted:
+# flatpak-update.timer installs their updates on its own every day. With --notify (the timer), a
 # desktop notification when security fixes show up that were not pending at the last run.
 # No set -e on purpose: any probe may fail (offline, no paru) and the JSON must still be written.
 set -u
 cache="${XDG_CACHE_HOME:-$HOME/.cache}/sys-updates.json"
 repo=$(checkupdates 2>/dev/null | wc -l)
 aur=0; command -v paru >/dev/null && aur=$(paru -Qua 2>/dev/null | wc -l)
-flat=$(flatpak remote-ls --updates --system --columns=application 2>/dev/null | wc -l)
 sec_list=$(arch-audit -u -q 2>/dev/null | tr '\n' ' ')
 sec=$(printf '%s' "$sec_list" | wc -w)
-total=$((repo + aur + flat))
+total=$((repo + aur))
 if [ "$total" -eq 0 ] && [ "$sec" -eq 0 ]; then
   json='{"text": "", "class": "", "tooltip": ""}'
 else
   text="upd $total"; class=updates
   if [ "$sec" -gt 0 ]; then text="$text sec $sec"; class=security; fi
-  tip="pacman $repo, AUR $aur, flatpak $flat"
+  tip="pacman $repo, AUR $aur"
   [ "$sec" -gt 0 ] && tip="$tip\\nCVE fixed by updating: $sec_list"
   json=$(printf '{"text": "%s", "class": "%s", "tooltip": "%s"}' "$text" "$class" "$tip")
 fi

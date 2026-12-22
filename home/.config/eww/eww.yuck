@@ -8,8 +8,8 @@
 ; reboot and power off ask for a second click: the action waiting for it ("" = none)
 (defvar confirm "")
 
-; refreshed once a second, only while the panel is open (eww polls nothing for closed windows)
-(defpoll status :interval "1s"
+; panel-status prints a line only when the volume, the pause flag or the update count changes
+(deflisten status
   :initial '{"vol":0,"muted":false,"icon":"󰕾","upd":{"text":"","class":"","tooltip":""},"ptt_off":false}'
   `panel-status`)
 
