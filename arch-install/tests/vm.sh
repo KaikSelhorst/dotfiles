@@ -716,9 +716,9 @@ check_docker() {
       rm -rf $d;
       exit $r'
   check "published port answers on localhost, forward chain still drops by default" on_vm '
-      docker run -d --rm --name vmweb -p 8088:80 alpine sh -c "echo ok > /i; httpd -f -h / -p 80" >/dev/null &&
+      docker run -d --rm --name vmweb -p 8088:80 alpine sh -c "while true; do printf \"HTTP/1.0 200 OK\r\n\r\nok\n\" | nc -l -p 80; done" >/dev/null &&
       sleep 2 &&
-      curl -fsS --max-time 5 http://127.0.0.1:8088/i | grep -qx ok;
+      curl -fsS --max-time 5 http://127.0.0.1:8088/ | grep -qx ok;
       r=$?;
       docker rm -f vmweb >/dev/null 2>&1;
       test $r -eq 0 &&
